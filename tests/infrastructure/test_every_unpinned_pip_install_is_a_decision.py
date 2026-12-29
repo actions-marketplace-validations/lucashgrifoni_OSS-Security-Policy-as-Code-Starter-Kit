@@ -52,24 +52,33 @@ _PIP_BINARIES = frozenset({"pip", "pip3"})
 #: comment stripping or the splitting below could quietly reduce this test to asserting
 #: that an empty set equals an empty set. The tree held 23 on 2026-09-02; the floor is
 #: deliberately lower so that removing a job does not fail the build for the wrong reason.
-_MINIMUM_PIP_INSTALLS_FOUND = 15
+_MINIMUM_PIP_INSTALLS_FOUND = 16
 
 #: The unpinned installs that are accepted, and why. Each entry is (path relative to the
 #: repo root, the command after `shlex.split` -- so shell quoting is already removed, and
 #: `-e ".[dev]"` in the workflow appears here as `-e .[dev]`). Counted, not set-compared:
-#: the dev extra is installed in two separate jobs and both are accepted.
+#: the dev extra is installed in three separate jobs in that file and all are accepted.
 #:
-#: - the two `.[dev]` installs resolve the dev tool ranges `pyproject.toml` declares. A
+#: - the three `.[dev]` installs resolve the dev tool ranges `pyproject.toml` declares. A
 #:   lock would have to be regenerated inside every Dependabot bump of a dev tool, and
 #:   would fail silently when it drifted -- CI testing one ruff while the project
 #:   declares another.
 #: - the pip-audit install is the job's whole point: it audits the runtime closure the
 #:   declared ranges resolve to. Pinning it would audit the lock instead, and report
 #:   clean on the day a newly published range-satisfying version became vulnerable.
+#: - the live-collector canary installs the same dev extra as the quality job, and for the
+#:   same reason. Its purpose is to run one test the way this repository runs every other
+#:   one, so an install shape unique to that job would be testing a configuration nothing
+#:   else uses. It is also the only job here that never gates a merge.
+#: - the dependency-floors job installs the dev extra for its test tooling and then forces
+#:   every runtime dependency down to the floor `pyproject.toml` declares. Pinning the dev
+#:   install would not change what that job measures, which is the runtime floors, and it
+#:   would tie the job to a lock it has no reason to care about.
 _ACCEPTED_UNPINNED = Counter(
     {
-        (".github/workflows/github-ci-cd.yml", "python -m pip install -e .[dev]"): 2,
+        (".github/workflows/github-ci-cd.yml", "python -m pip install -e .[dev]"): 3,
         (".github/workflows/security-ci-cd.yml", "python -m pip install -e ."): 1,
+        (".github/workflows/live-collector-canary.yml", "python -m pip install -e .[dev]"): 1,
     }
 )
 
@@ -228,16 +237,31 @@ def test_the_unpinned_installs_are_exactly_the_accepted_ones() -> None:
             "an accepted unpinned install is pinned now, or no longer exists:\n"
             f"{listing}\n\n"
             "Good news, but the acceptance has to go too: remove it from _ACCEPTED_UNPINNED "
-            "here and from the 'Findings that are open on purpose' section of SECURITY.md. An "
+            "here and from the 'Findings dismissed on purpose' section of SECURITY.md. An "
             "exception that outlives its reason is worse than one never granted."
         )
 
 
 def test_the_accepted_installs_are_documented_in_the_security_policy() -> None:
-    """The list above is a decision; SECURITY.md is where a reader looks for the reason."""
+    """The list above is a decision; SECURITY.md is where a reader looks for the reason.
+
+    This used to check only that the section's heading existed, and the table under it said
+    three while five were accepted here: the dependency-floors job and the live collector
+    canary each added one, and the prose never moved. So the table is counted too, per file.
+    """
 
     policy = (_REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Findings that are open on purpose" in policy, (
+    assert "Findings dismissed on purpose" in policy, (
         "SECURITY.md no longer has the section that explains the accepted findings, but "
         f"{sum(_ACCEPTED_UNPINNED.values())} unpinned pip installs are still accepted here."
+    )
+    accepted: Counter[str] = Counter()
+    for (path, _), count in _ACCEPTED_UNPINNED.items():
+        accepted[path] += count
+    documented = Counter(
+        match.group(1) for match in re.finditer(r"^\| `([^`]+\.yml)` \| `python -m pip install", policy, re.MULTILINE)
+    )
+    assert documented == accepted, (
+        f"SECURITY.md lists {dict(documented)} unpinned installs per workflow, and this test accepts "
+        f"{dict(accepted)}. The contract is one table row per accepted install, naming its job."
     )

@@ -24,7 +24,7 @@ oss-policy-kit --version
 ```
 
 Expected output: the installed version, printed on its own line. If
-`oss-policy-kit` is not on `PATH`, use `python -m oss_policy_kit` instead
+`oss-policy-kit` is not on `PATH`, use `python -P -m oss_policy_kit` instead
 (works identically on every command below).
 
 ## 2. Run the hardened example (2 minutes)
@@ -77,15 +77,17 @@ oss-policy-kit evaluate \
   --summary-only
 ```
 
-Open `./out/my-repo/evaluation-report.md` in any Markdown viewer.
-
-Three pieces of output matter at this point:
+Three pieces of the terminal summary matter at this point:
 
 - **`Outcome:`** line — quick pass / fail / manual-review counts.
 - **`Top gaps:`** block — the highest-weight controls that did not
   pass, with a one-line remediation hint each.
 - **`Suggested next step:`** line — the single action with the largest
   payoff against this profile.
+
+The full report is in `./out/my-repo/evaluation-report.md`; open it in any Markdown viewer. It
+does not repeat those three lines: its `Summary` section has the counts, and `Recommended next
+actions` under `Prioritization` has the gaps to work on first.
 
 ## 5. Choose a profile that fits (2 minutes)
 
@@ -106,6 +108,7 @@ Some failing controls are intentional. Document them in a waiver file
 so the gap stays explicit:
 
 ```bash
+mkdir -p ./my-repo/waivers
 cp templates/waivers/waivers.yaml ./my-repo/waivers/waivers.yaml
 # edit with owner, justification, expires_at
 oss-policy-kit evaluate \
@@ -115,6 +118,9 @@ oss-policy-kit evaluate \
   --output-dir ./out/my-repo
 ```
 
+A cloned repository usually has no `waivers/` folder, so create it first. If it already has
+a `waivers.yaml`, edit that one instead of copying the template over it.
+
 Waiver tracking itself is a control (`GOV-WAIV-014`): the report will
 list each applied waiver, its owner, and its expiry date.
 
@@ -123,7 +129,7 @@ list each applied waiver, its owner, and its expiry date.
 Use the bundled GitHub Action:
 
 ```yaml
-- uses: lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit@v10.0.19 # x-release-please-version
+- uses: lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit@v10.0.49 # x-release-please-version
   with:
     profile: github-level-1
     fail-on: fail
@@ -145,7 +151,7 @@ locally.
 ## When something fails
 
 - `oss-policy-kit --version` works but `oss-policy-kit` is not on
-  `PATH`: use `python -m oss_policy_kit` everywhere instead.
+  `PATH`: use `python -P -m oss_policy_kit` everywhere instead.
 - `pip install oss-policy-kit` complains about Python version: the kit
   requires Python 3.12+. Earlier versions are not supported.
 - `evaluate` finishes but every control says `manual-review-required`:

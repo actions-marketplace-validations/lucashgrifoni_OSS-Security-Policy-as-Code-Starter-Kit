@@ -15,11 +15,10 @@
 # tag (e.g. `@v10.0.15`) or -- recommended for production -- the commit SHA of one.
 # Override with the `kit-version` input, or set it to `latest` to opt out of pinning.
 #
-# A major-line pin such as `@v10` RESOLVES correctly if you create that tag, but this
-# repository does not publish one, so nobody can actually use it. This comment used to
-# offer it as a supported option. A rolling major tag is deliberately not published:
-# it has to be moved on every release, and a release that forgets leaves everyone
-# pinned to it silently on an old version -- the opposite of what pinning is for.
+# A major-line pin such as `@v10` does not resolve: this repository publishes no rolling
+# major tag, deliberately. It would have to be moved on every release, and a release that
+# forgets leaves everyone pinned to it silently on an old version -- the opposite of what
+# pinning is for.
 
 name: 'OSS Security Policy as Code'
 description: 'Evaluate a repository against bundled OSS security baselines (governance, CI/CD, supply chain).'
@@ -208,11 +207,38 @@ runs:
         if [ -n "${INPUT_SARIF_OUTPUT}" ]; then
           args+=(--sarif-output "${INPUT_SARIF_OUTPUT}")
         fi
-        python -m oss_policy_kit "${args[@]}"
-        rc=$?
-        out_dir="${INPUT_OUTPUT_DIR}"
-        report_json="${GITHUB_WORKSPACE}/${out_dir}/evaluation-report.json"
-        report_md="${GITHUB_WORKSPACE}/${out_dir}/evaluation-report.md"
+        # `-P` for the same reason as the version check above, and for a larger one. The
+        # workspace is the repository being evaluated, so without it that repository sits
+        # first on sys.path: a root-level `oss_policy_kit.py` committed to a repo this action
+        # scans runs as `__main__`, with the job's token in the environment, before any
+        # control does -- and the `rc` captured below then makes its exit status the gate's verdict. A
+        # measured run of that decoy reported exit_code=0 with no evaluation. Above, the
+        # mechanism shadows a version assertion; here it executes what the scanned repository
+        # chose to put there.
+        #
+        # `|| rc=$?`, not a bare call followed by `rc=$?`. A composite step with `shell: bash`
+        # runs as `bash --noprofile --norc -e -o pipefail`, so a bare non-zero exit ended the
+        # script on this line: no exit-code, report-json or report-markdown output, and no job
+        # summary or annotations, in exactly the run where the gate tripped. Measured on
+        # 10.0.26 on a real runner: all three outputs empty for exit 1 and exit 2.
+        rc=0
+        python -P -m oss_policy_kit "${args[@]}" || rc=$?
+        # Resolve output-dir ONCE, honouring an absolute path. The kit resolves --output-dir
+        # itself, so an absolute one (`${{ runner.temp }}/reports`, for instance) is written
+        # exactly where it says. Joining it onto the workspace anyway produced
+        # `.../repo//tmp/reports/evaluation-report.json` in report-json and report-markdown:
+        # paths that do not exist, on a run where the reports were written fine. The summary
+        # below is gated on `[ -f "${report_json}" ]`, so it vanished too, with no message.
+        #
+        # The leading-slash test already existed for sarif-output alone, which left a relative
+        # SARIF under an absolute output-dir wrong in both halves at once.
+        if [[ "${INPUT_OUTPUT_DIR}" = /* ]]; then
+          out_dir="${INPUT_OUTPUT_DIR}"
+        else
+          out_dir="${GITHUB_WORKSPACE}/${INPUT_OUTPUT_DIR}"
+        fi
+        report_json="${out_dir}/evaluation-report.json"
+        report_md="${out_dir}/evaluation-report.md"
         echo "exit_code=${rc}" >> "${GITHUB_OUTPUT}"
         echo "report_json=${report_json}" >> "${GITHUB_OUTPUT}"
         echo "report_md=${report_md}" >> "${GITHUB_OUTPUT}"
@@ -220,7 +246,7 @@ runs:
           if [[ "${INPUT_SARIF_OUTPUT}" = /* ]]; then
             sarif_path="${INPUT_SARIF_OUTPUT}"
           else
-            sarif_path="${GITHUB_WORKSPACE}/${out_dir}/${INPUT_SARIF_OUTPUT}"
+            sarif_path="${out_dir}/${INPUT_SARIF_OUTPUT}"
           fi
           echo "sarif=${sarif_path}" >> "${GITHUB_OUTPUT}"
         fi

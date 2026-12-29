@@ -569,7 +569,11 @@ CLI_BANNER_MIN_COLUMNS = 52
 # Windows codepages. Text column is aligned ``_BANNER_ART_WIDTH + 3`` in.
 _BANNER_WORDMARK = "OSS Policy Kit"
 _BANNER_TAGLINE = "clone-visible security posture"
-_BANNER_PLATFORMS = "GitHub | Azure | AWS"
+# Kept in step with ``init_planner.SUPPORTED_PLATFORMS``: this line is the product's own
+# answer to "which forges does it read?", printed above every interactive ``--help``. It
+# said three platforms for the whole of the GitLab first-class work (v6.4.0 onward), while
+# the kit shipped six GitLab profiles and the landing page advertised four platforms.
+_BANNER_PLATFORMS = "GitHub | GitLab | Azure | AWS"
 _BANNER_PURPOSE = "Evaluate governance, CI hygiene, and release evidence"
 _BANNER_ART_WIDTH = 10
 _BANNER_ART_UNICODE = ("    ▲", "   ╱ ╲", "  ╱ ✓ ╲", " ╱─────╲", "▔▔▔▔▔▔▔▔▔")
@@ -628,6 +632,39 @@ def sanitize_cli_display_text(text: str) -> str:
         .replace("\u2026", "...")  # ellipsis
         .replace("\u2192", "->")  # arrow
     )
+
+
+def write_to_stdout(text: str) -> bool:
+    """Write *text* to stdout. Return False when stdout is gone, rather than raising.
+
+    A closed or absent stdout is the operator's choice -- `>&-`, a closed pipe, a service
+    manager that gave the process no stdout at all -- and on Windows it arrives as
+    ``sys.stdout is None``. `evaluate` wrote both reports, said so on stderr, and then exited
+    3 with ``'NoneType' object has no attribute 'write'``: a successful run reported under the
+    code documented as "always a bug in the kit".
+
+    The summary on stdout is a convenience. The reports on disk are the product, and they were
+    already written when this fails, so the exit code must stay whatever the evaluation decided.
+
+    ``UnicodeEncodeError`` keeps its existing behaviour of retrying through the byte buffer,
+    because that one is a console codepage that cannot render a symbol, not a missing stream.
+    """
+
+    stream = sys.stdout
+    if stream is None:
+        return False
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        buf = getattr(stream, "buffer", None)
+        if buf is None:
+            raise
+        buf.write(text.encode("utf-8", errors="replace"))
+        buf.flush()
+    except (BrokenPipeError, ValueError, OSError):
+        # ValueError is "I/O operation on closed file"; OSError covers EPIPE and EBADF.
+        return False
+    return True
 
 
 def human_tty_stdout() -> bool:

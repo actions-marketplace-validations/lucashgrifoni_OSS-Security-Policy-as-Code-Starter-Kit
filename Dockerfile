@@ -5,8 +5,8 @@
 #
 # - Multi-stage build: a builder image installs the wheel into a venv,
 #   the runtime image only copies the venv. Final image stays under 200 MB.
-# - Pinned Python minor: 3.12 (the kit's declared minimum is >=3.12; we do
-#   not chase 3.13 yet because some dependencies still have rough edges).
+# - Pinned Python minor: 3.15, the newest CPython. The kit declares >=3.12 and
+#   CI runs the suite on 3.12, 3.13 and 3.15, so the image runs a tested interpreter.
 # - Non-root user: `appuser` (uid 10001). Required by container-baseline-1.
 # - Read-only-friendly: nothing writes to the image filesystem at runtime;
 #   adopters mount their repo and an output volume.
@@ -30,17 +30,19 @@
 #
 # NOTHING REFRESHES THIS AUTOMATICALLY, despite the docker ecosystem being
 # configured in .github/dependabot.yml. Dependabot's docker updater fires when a
-# newer TAG appears; `3.12-slim-bookworm` is a rolling tag whose name never
+# newer TAG appears; `3.15-slim-bookworm` is a rolling tag whose name never
 # changes, so the digest behind it moves upstream and Dependabot has nothing to
 # propose. It has opened zero docker pull requests on this repository while
 # opening them routinely for pip, npm and github-actions -- the coverage looked
 # real and was not. This comment previously claimed Dependabot refreshed the
 # digest; it never has.
 #
-# Until something watches it, refresh by hand and check what it buys:
-#   docker buildx imagetools inspect python:3.12-slim-bookworm --format '{{.Manifest.Digest}}'
+# .github/workflows/base-image-freshness.yml now watches it: every Monday it compares this
+# digest with the live tag and opens an issue when the live tag clears findings. The pin
+# still moves by hand. Refresh it and check what it buys:
+#   docker buildx imagetools inspect python:3.15-slim-bookworm --format '{{.Manifest.Digest}}'
 #   trivy image --severity CRITICAL,HIGH --ignore-unfixed python@<digest>
-FROM python:3.12-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134 AS builder
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017 AS builder
 
 # Build-time environment hygiene. PIP_NO_CACHE_DIR keeps the wheel cache
 # out of the final image; PYTHONDONTWRITEBYTECODE avoids stray __pycache__
@@ -76,7 +78,14 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Install the package from the checked-out source tree. This keeps the
 # release image bound to the Git tag being built and removes any dependency
 # on PyPI propagation timing.
-ARG KIT_VERSION=5.9.0
+#
+# There was an `ARG KIT_VERSION=5.9.0` here, referenced nowhere, still carrying a default
+# from four majors earlier while two workflows dutifully passed it a value. Installing
+# from the source tree is what binds the image to its version, and the version LABEL is
+# set by `publish-container.yml`, so the argument had nothing left to do. A version stamp
+# with no reader is worse than none: a release-readiness pass read that 5.9.0 as the image's
+# version. `tests/infrastructure/test_a_build_arg_nobody_reads.py` now fails on an argument
+# nothing reads, and on a workflow passing one this file does not declare.
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY .github/requirements/pip.txt .github/requirements/runtime-all.txt /tmp/requirements/
 COPY src ./src
@@ -111,7 +120,7 @@ RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements/pip.txt \
 # ---------------------------------------------------------------------------
 # Stage 2: runtime
 # ---------------------------------------------------------------------------
-FROM python:3.12-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134 AS runtime
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017 AS runtime
 
 # Container-baseline-1 expectations:
 # - non-root user
@@ -121,6 +130,21 @@ FROM python:3.12-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b3176
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
+
+# Debian security updates published after the pinned base image was built. The digest is
+# still the pin -- this only applies what `Debian-Security` has for it, and measured on
+# 2026-09-09 that is exactly one package: `libpcre2-8-0` 10.42-1 -> 10.42-1+deb12u1, the
+# five `libpcre2` advisories open on this repository. They are the ones the pip advisories
+# are not: `pip` is uninstalled below and never reaches the published image, while
+# `libpcre2` is a system library that ships in it.
+#
+# `upgrade` rather than `--only-upgrade libpcre2-8-0`, and the simulation is why: a full
+# upgrade of this base moves that one package and nothing else, so naming the package buys
+# no smaller change and needs an edit the next time Debian publishes. `upgrade` never
+# installs or removes a package, so the image contents stay the set the Dockerfile chose.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create the non-root user. Fixed uid/gid keeps adopter mounts predictable.
 RUN groupadd --system --gid 10001 appuser \
@@ -132,20 +156,43 @@ RUN groupadd --system --gid 10001 appuser \
 COPY --from=builder /opt/venv /opt/venv
 
 # No package installer ships in the runtime image. Two pips were in every published
-# image: the base image's 25.0.1 at /usr/local (five advisories, the five open alerts on
-# this repository) and the venv's own. The venv's pip is not clean either: pip vendors
-# msgpack and setuptools under pip/_vendor and, since 26.x, ships a CycloneDX BOM that
-# lets Trivy see them -- so an image with ANY pip carries whatever those vendored copies
-# are missing. The kit never invokes pip at runtime; every mention of it in src/ is
+# image: the base image's 25.0.1 at /usr/local (six advisories as of 2026-09-09, the six
+# `pip` alerts open on this repository -- not the five `libpcre2` ones, which the apt
+# upgrade above answers) and the venv's own. The venv's pip is not clean either: pip
+# vendors msgpack and setuptools under pip/_vendor and, since 26.x, ships a CycloneDX BOM
+# that lets Trivy see them -- so an image with ANY pip carries whatever those vendored
+# copies are missing. The kit never invokes pip at runtime; every mention of it in src/ is
 # remediation text shown to the operator. The system python is addressed by absolute
 # path because PATH already prefers the venv.
+#
+# Both this and the apt upgrade are held in place by
+# tests/infrastructure/test_the_runtime_stage_keeps_the_base_image_cves_out.py. Neither is
+# covered by the alert list: these CVEs are reported against the base image, so deleting
+# either command reintroduces them into the published image without moving one alert.
 RUN /usr/local/bin/python3 -m pip uninstall --yes pip \
     && /opt/venv/bin/python -m pip uninstall --yes pip \
     && rm -rf /root/.cache/pip
 
 # Drop privileges before declaring the entrypoint. WORKDIR /work is the
 # canonical mount point for the adopter's repository.
+#
+# The chown is what makes the documented commands work as a non-root user. `WORKDIR`
+# creates the directory as root, and every command in docs/container-image.md writes its
+# report under it, so without this the image cannot write to its own working directory:
+# `docker run --rm <image> evaluate --target /work --output-dir out` ends in
+# "Cannot write to --output-dir 'out': Permission denied" and exit 2. It went unnoticed
+# because a Docker Desktop bind mount is world-writable, so the failure only appears where
+# the docs say to use this image -- Linux, CI, a Kubernetes Job.
+# /work is the adopter's repository, bind-mounted, and it is the working directory for every
+# command below. `-P` in the ENTRYPOINT and HEALTHCHECK argv keeps it off sys.path for the two
+# commands this file declares; PYTHONSAFEPATH covers the ones it does not -- an operator who
+# runs `docker run --entrypoint python <image> -m oss_policy_kit ...` supplies their own argv,
+# and the flag would be gone with it. Without either, an `oss_policy_kit.py` at the root of the
+# mounted repository runs as `__main__` instead of the kit.
+ENV PYTHONSAFEPATH=1
+
 WORKDIR /work
+RUN chown appuser:appuser /work
 USER appuser
 
 # OCI labels for image discoverability and SBOM / provenance tooling.
@@ -160,7 +207,7 @@ LABEL org.opencontainers.image.title="oss-policy-kit" \
 # documents a working entrypoint and satisfies HEALTHCHECK posture checks
 # (Trivy DS-0026 / KICS). A long interval keeps it effectively free.
 HEALTHCHECK --interval=1h --timeout=10s --retries=1 \
-    CMD ["python", "-m", "oss_policy_kit", "--version"]
+    CMD ["python", "-P", "-m", "oss_policy_kit", "--version"]
 
-ENTRYPOINT ["python", "-m", "oss_policy_kit"]
+ENTRYPOINT ["python", "-P", "-m", "oss_policy_kit"]
 CMD ["--help"]

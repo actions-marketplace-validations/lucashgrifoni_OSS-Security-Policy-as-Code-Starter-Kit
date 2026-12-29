@@ -31,7 +31,7 @@ The v5.0.0 release introduces `reports/1.0` (default), Evidence Model v2, SARIF 
 - [ ] Bundled `data/schema/reports/2.0.json` and `data/schema/findings/1.0.json` are UTF-8 (no BOM); findings/1.0 is strict (`additionalProperties: false`).
 - [ ] `python scripts/check_public_hygiene.py` (see below) returns clean against tracked files.
 - [ ] Mirror clone validation per `docs/release-readiness.md` mirror block returns clean.
-- [ ] Wheel and sdist install in a clean venv (`scripts/consumer_smoke.py`).
+- [ ] Wheel installs in a clean venv and its CLI runs, through `-m` and through the published console script (`scripts/consumer_smoke.py`). The script handles the wheel only; the sdist is covered by the `Package` job, which builds it and checks what it ships.
 - [ ] `evaluate` smokes on `examples/hardened-repo` and `examples/vulnerable-repo` produce expected exit codes.
 
 ### Supply chain expectations for v5.0.0
@@ -105,14 +105,14 @@ See `docs/packaging-and-release.md` for exact commands.
 
 ## Product smoke
 
-- [ ] `python -m oss_policy_kit evaluate --target ./examples/vulnerable-repo --profile github-level-1 --output-dir ./out/vulnerable`
-- [ ] `python -m oss_policy_kit evaluate --target ./examples/hardened-repo --profile github-level-1 --output-dir ./out/hardened`
-- [ ] `python -m oss_policy_kit evaluate --target . --profile github-level-1 --output-dir ./out/selfcheck`
-- [ ] `python -m oss_policy_kit evaluate --target ./examples/vulnerable-repo --profile github-level-1 --output-dir ./out/gate --fail-on fail` exits with code `1`
-- [ ] optional parser smoke: `python -m oss_policy_kit evaluate --target . --profile github-level-1 --output-dir ./out/summary --summary-only --format json`
-- [ ] `python -m oss_policy_kit profiles` and `python -m oss_policy_kit profiles --format json`
-- [ ] optional: `python -m oss_policy_kit recommend-profile --target ./examples/hardened-repo`
-- [ ] optional: `python -m oss_policy_kit scaffold-evidence --target . --platform github` in a throwaway directory, then delete artifacts
+- [ ] `python -P -m oss_policy_kit evaluate --target ./examples/vulnerable-repo --profile github-level-1 --output-dir ./out/vulnerable`
+- [ ] `python -P -m oss_policy_kit evaluate --target ./examples/hardened-repo --profile github-level-1 --output-dir ./out/hardened`
+- [ ] `python -P -m oss_policy_kit evaluate --target . --profile github-level-1 --output-dir ./out/selfcheck`
+- [ ] `python -P -m oss_policy_kit evaluate --target ./examples/vulnerable-repo --profile github-level-1 --output-dir ./out/gate --fail-on fail` exits with code `1`
+- [ ] optional parser smoke: `python -P -m oss_policy_kit evaluate --target . --profile github-level-1 --output-dir ./out/summary --summary-only --format json`
+- [ ] `python -P -m oss_policy_kit profiles` and `python -P -m oss_policy_kit profiles --format json`
+- [ ] optional: `python -P -m oss_policy_kit recommend-profile --target ./examples/hardened-repo`
+- [ ] optional: `python -P -m oss_policy_kit scaffold-evidence --target . --platform github` in a throwaway directory, then delete artifacts
 
 ## Claims hygiene
 
@@ -130,7 +130,6 @@ That is intentional honesty, not a defect.
 
 - [ ] working tree clean of accidental artifacts
 - [ ] no secrets or tokens in tracked files
-- [ ] if `gitpage/` changed, run `npm ci` and `npm run build`
 - [ ] if templates changed, spot-check the recommended adoption path
 - [ ] update release notes in `CHANGELOG.md`
 
@@ -150,8 +149,6 @@ Typical merge-blocking jobs for this repository:
 - `GitHub CI/CD`: quality and package jobs
 - `Security CI/CD`: dependency review, CodeQL, and security jobs you choose to block on
 
-`Deploy GitHub Pages` is usually a delivery workflow, not a merge blocker for the Python package.
-
 ## Workflow pinning and routine operations
 
 Third-party GitHub Actions should stay pinned to full commit SHAs.
@@ -164,16 +161,6 @@ When rotating SHAs:
 4. confirm Actions still pass after push
 
 If a workflow or job name changes, update branch protection or rulesets to match the new name shown in GitHub Actions.
-
-## gitpage operations
-
-The site under `gitpage/` is optional.
-
-Operational rules:
-
-- run `npm ci` after lockfile changes
-- delete `gitpage/node_modules` if you suspect corruption or Windows file-lock issues
-- treat the GitHub Pages workflow as the build source of truth when local Windows behavior is noisy
 
 ## Final public launch question
 

@@ -1,5 +1,9 @@
 # Local assistant/workspace state
 .claude/
+.agents/
+.codex/
+# OpenWiki init scaffolds this locally; CI adoption is a separate change.
+/.github/workflows/openwiki-update.yml
 .cursorrules
 # Agent instruction files are local operating context, never public surface.
 # CLAUDE.md was tracked by accident and is ignored here so it cannot return.
@@ -62,9 +66,6 @@ reports/validacao-*/
 # Local-only analysis/review scratch reports (never push to remote).
 _analysis_outputs/
 
-# Front-end local dependencies/build outputs
-gitpage/dist/
-gitpage/node_modules/
 
 # Local secrets and private notes
 .env
@@ -74,3 +75,6 @@ secrets/
 private-notes/
 ROADMAP.md
 docs/releasing.md
+
+# Snyk CLI installed by npm ci in Security CI
+/tools/snyk-cli/node_modules/

@@ -23,20 +23,34 @@ will be tracked in a future release. The evidence file still writes
 from __future__ import annotations
 
 import ast
+import contextlib
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from oss_policy_kit.application.clock import report_generated_at
+from oss_policy_kit.application.input_limits import MAX_CI_CONFIG_BYTES, bad_input_detail, oversize_reason
 from oss_policy_kit.application.reporting import _sanitize_target_path_for_payload
 from oss_policy_kit.infrastructure.fs_walk import walk_matching_files
 from oss_policy_kit.infrastructure.scan_deadline import TIMEOUT_DIAGNOSTIC, ScanDeadline
+from oss_policy_kit.infrastructure.source_text import decode_source
 
 EVIDENCE_SCHEMA_VERSION = "oss-policy-kit/evidence/iac-pulumi/v1"
 EVIDENCE_FILENAME = "iac-pulumi.json"
 DEFAULT_TIMEOUT_SECONDS = 120
 DEFAULT_INCLUDE_GLOBS: tuple[str, ...] = ("**/*.py",)
+
+#: Value of ``diagnostics.parse_errors[].resembles`` on a module that would not compile
+#: and still imports pulumi. Every other `.py` in a repository is a candidate this scanner
+#: walks and has no opinion about.
+RESEMBLES_PROGRAM = "pulumi-program"
+
+#: `import pulumi` / `from pulumi...` at the start of a line. `_file_imports_pulumi` asks
+#: the same question of an AST; this asks it of text, for the one case where there is no
+#: AST because compiling is what failed.
+_PULUMI_IMPORT_RE = re.compile(r"^[ \t]{0,200}(?:import|from)[ \t]{1,200}pulumi", re.MULTILINE)
 
 _SKIP_DIRS: frozenset[str] = frozenset(
     {".git", ".terraform", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".oss-policy-kit"}
@@ -155,6 +169,26 @@ def _first_string_positional(call: ast.Call) -> str:
     if isinstance(first, ast.Constant) and isinstance(first.value, str):
         return first.value
     return ""
+
+
+def _resembles_pulumi_program(source: bytes | str) -> bool:
+    """Whether a module Python REFUSED to compile still imports pulumi.
+
+    Decoded the way the interpreter would have: ``decode_source`` honours a BOM, and a PEP 263
+    coding line keeps a legal latin-1 module readable.
+
+    No ``try`` around that call, deliberately. ``decode_source`` states its contract in its
+    first line -- it returns text, always, falling back to the lossy read the scanners used
+    before it existed -- so a handler here would be a branch no input can reach, and coverage
+    said so. Bytes that hold no source decode to something with no ``import pulumi`` in it,
+    which is the same answer the handler would have given.
+
+    The caller passes whatever it read: ``bytes`` on the ordinary path, ``str`` when the file
+    was already decoded upstream.
+    """
+
+    text = decode_source(source) if isinstance(source, bytes) else source
+    return bool(_PULUMI_IMPORT_RE.search(text))
 
 
 def _file_imports_pulumi(tree: ast.AST) -> bool:
@@ -460,6 +494,59 @@ def all_rule_ids() -> tuple[str, ...]:
     return tuple(rid for rid, _ in _RULES)
 
 
+def _read_candidate(repo_root: Path, path: Path) -> tuple[bytes, dict[str, str] | None]:
+    """The candidate's bytes, or ``(b"", entry)`` when it was refused.
+
+    Both refusals live here, which is what keeps ``run_scan`` under the project's complexity
+    limit -- lowering that limit to fit a change is how a limit stops meaning anything.
+
+    BYTES, not text: ``ast.parse`` honours a PEP 263 ``# -*- coding: latin-1 -*-`` line and a
+    BOM, so a legal module in another encoding still parses. Reading it as strict UTF-8 first
+    rejected such a module and DELETED its findings -- a public-read bucket went FAIL to PASS.
+
+    The ceiling comes first, because the audited repository writes this file and a cap applied
+    after the bytes are in memory has already paid for them.
+    """
+
+    oversize = oversize_reason(path, MAX_CI_CONFIG_BYTES, label="Python file")
+    if oversize is not None:
+        # Marked, because `**/*.py` mostly is NOT a pulumi program: only a file that reads like
+        # one withdraws a verdict, and one nobody read cannot be sniffed.
+        return b"", {
+            "file": _normalize_target(repo_root, path),
+            "error": oversize,
+            "resembles": RESEMBLES_PROGRAM,
+        }
+    try:
+        return path.read_bytes(), None
+    except OSError as exc:
+        # `str(exc)` ends with the absolute path that `file` keeps out (M-002).
+        return b"", {"file": _normalize_target(repo_root, path), "error": bad_input_detail(exc)}
+
+
+def _parse_module(source: bytes) -> ast.Module:
+    """``ast.parse`` on the bytes, then once more on the lossy read if the bytes were refused.
+
+    The bytes go first so a PEP 263 cookie or a BOM is honoured. Through 3.13 the tokenizer
+    also let an invalid UTF-8 byte through inside a comment, which is what a cp1252 file with
+    `# owner: José` is. From 3.15 it refuses the whole module for that byte, and the file's
+    findings move to manual review. The retry is the read `source_text.decode_source` keeps
+    for every other scanner: the bad byte becomes U+FFFD and the structure survives. It only
+    runs for bytes that are not valid UTF-8, and when it fails too, the original error is the
+    one reported.
+    """
+
+    try:
+        return ast.parse(source)
+    except (SyntaxError, ValueError):
+        try:
+            source.decode("utf-8")
+        except UnicodeDecodeError:
+            with contextlib.suppress(SyntaxError, ValueError):
+                return ast.parse(source.decode("utf-8", errors="replace"))
+        raise
+
+
 def run_scan(
     repo_root: Path,
     *,
@@ -476,17 +563,12 @@ def run_scan(
     for f in files:
         if deadline.expired():
             break
-        try:
-            # BYTES, not text. `ast.parse` honours a PEP 263 `# -*- coding: latin-1 -*-`
-            # line and a BOM, so a legal module in another encoding still parses. Reading
-            # it as strict UTF-8 first rejected such a module and DELETED its findings --
-            # a public-read bucket went from FAIL to PASS.
-            source: bytes | str = f.read_bytes()
-        except OSError as exc:
-            parse_errors.append({"file": _normalize_target(repo_root, f), "error": str(exc)})
+        source, refused = _read_candidate(repo_root, f)
+        if refused is not None:
+            parse_errors.append(refused)
             continue
         try:
-            tree = ast.parse(source)
+            tree = _parse_module(source)
         except (SyntaxError, ValueError) as exc:
             # One handler, and the message is read defensively. Python 3.12 reports NUL
             # bytes -- what a UTF-16 file looks like to the tokenizer -- as a SyntaxError,
@@ -497,7 +579,13 @@ def run_scan(
             detail = getattr(exc, "msg", None) or str(exc)
             line = getattr(exc, "lineno", None)
             where = f" (line {line})" if line is not None else ""
-            parse_errors.append({"file": _normalize_target(repo_root, f), "error": f"{detail}{where}"})
+            entry = {"file": _normalize_target(repo_root, f), "error": f"{detail}{where}"}
+            # A `.py` that does not compile is usually just a broken Python file, and this
+            # scanner walks every one of them. One that imports pulumi is infrastructure
+            # nobody checked, which is a different statement and the only one worth acting on.
+            if _resembles_pulumi_program(source):
+                entry["resembles"] = RESEMBLES_PROGRAM
+            parse_errors.append(entry)
             continue
         files_read += 1
         if not _file_imports_pulumi(tree):

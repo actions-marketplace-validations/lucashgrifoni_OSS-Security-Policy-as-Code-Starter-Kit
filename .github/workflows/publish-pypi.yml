@@ -39,7 +39,7 @@ jobs:
       attestations: write
     steps:
       - name: Harden runner network audit
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           # 'audit' (not 'block') by design: these jobs hit rotating GitHub Actions artifact
           # endpoints with no wildcard support in allowed-endpoints, so an exact block list would
@@ -54,6 +54,32 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
+
+      # Without this, every timestamp inside the wheel is the runner's wall clock: the
+      # v10.0.20 wheel carries 16:08:18 on the source entries (the checkout's mtime) and
+      # 16:08:30 on the generated ones. Rebuilding it elsewhere reproduced all 231 entries
+      # byte for byte and still could not reproduce the file, because nobody can replay a
+      # runner's clock. Pinning the epoch to the commit being built removes the clock, and
+      # the clock was the obstacle.
+      #
+      # It does not make the wheel reproducible from the tag alone, and this comment used
+      # to say that it did. The epoch is one input among several: the Python version, the
+      # build backend version and the platform all decide the bytes. The backend version is
+      # written into the artifact, `Generator: setuptools (84.0.0)` in `.dist-info/WHEEL`,
+      # so a rebuild on a different setuptools cannot match the hash however the clock is
+      # pinned. Two builds match when those are held equal as well, which is what the
+      # reproducibility campaign actually did.
+      #
+      # The sdist is a separate case and this comment used to understate it. The claim was
+      # that source entries are pinned and only the generated egg-info and the gzip header
+      # are not. Measured on a build with the epoch exported: 0 of 237 file members carry
+      # SOURCE_DATE_EPOCH and all 237 carry the checkout's wall clock. It is the whole
+      # archive, not a couple of generated entries, so the sdist is content-reproducible
+      # and nothing about it is byte-equal across machines.
+      - name: Pin build timestamps to the commit being built
+        run: |
+          set -euo pipefail
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
 
       - name: Install build tools
         # Hash-pinned (Scorecard Pinned-Dependencies). This job builds and signs the
@@ -90,26 +116,50 @@ jobs:
         run: |
           pip install --require-hashes -r .github/requirements/build-tools.txt
           mkdir -p artifacts
-          python -m venv .sbom-env
-          .sbom-env/bin/python -m pip install dist/*.whl
-          python -m cyclonedx_py environment .sbom-env --of JSON -o artifacts/sbom.cyclonedx.json
+          # --without-pip, and install from OUTSIDE the environment.
+          #
+          # `cyclonedx_py environment` inventories whatever is installed in the venv, and
+          # `python -m venv` bundles pip into it. The published 10.0.23 SBOM therefore listed
+          # pip 25.0.1 as a second ROOT of its own dependency graph, beside oss-policy-kit,
+          # and `trivy sbom` on that asset reported six CVEs -- every one of them against that
+          # pip, none against anything the wheel actually depends on. A release SBOM for a
+          # security tool that reports six vulnerabilities it does not have is worse than no
+          # SBOM: an adopter who scans it has to disprove all six before trusting any of it.
+          #
+          # This is the same leak the runtime image already closed by shipping no pip at all.
+          # `pip --python <interpreter> install` drives the target environment from the outer
+          # pip, so the inventory holds the distribution and its closure and nothing else.
+          python -m venv --without-pip .sbom-env
+          python -m pip --python .sbom-env/bin/python install dist/*.whl
+          # --pyproject/--mc-type give the document a SUBJECT. Without them the SBOM's
+          # `metadata.component` is absent and the release appears as one library among many,
+          # so nothing in the file says what it is an inventory OF.
+          python -m cyclonedx_py environment .sbom-env \
+            --pyproject pyproject.toml \
+            --mc-type application \
+            --of JSON -o artifacts/sbom.cyclonedx.json
 
       - name: Stage provenance bundle for release assets
+        # `bundle-path` comes through `env:` for the same reason as the container summary:
+        # a `${{ }}` inside `run:` is textual substitution, so a path containing a quote
+        # would end the `cp` argument and start a new command.
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
         run: |
           mkdir -p artifacts
-          cp "${{ steps.attest.outputs.bundle-path }}" artifacts/oss-policy-kit.intoto.jsonl
+          cp "${BUNDLE_PATH}" artifacts/oss-policy-kit.intoto.jsonl
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist
           path: dist/
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom
           path: artifacts/sbom.cyclonedx.json
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: provenance
           path: artifacts/oss-policy-kit.intoto.jsonl
@@ -127,24 +177,24 @@ jobs:
       contents: write
     steps:
       - name: Harden runner network audit
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           # 'audit' (not 'block') by design: these jobs hit rotating GitHub Actions artifact
           # endpoints with no wildcard support in allowed-endpoints, so an exact block list would
           # break releases; harden-runner's global C2/exfil blocklist still applies. (egress audit v6.5.0)
           egress-policy: audit
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sbom
           path: artifacts/
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: provenance
           path: artifacts/
@@ -181,20 +231,20 @@ jobs:
       id-token: write
     steps:
       - name: Harden runner network audit
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           # 'audit' (not 'block') by design: these jobs hit rotating GitHub Actions artifact
           # endpoints with no wildcard support in allowed-endpoints, so an exact block list would
           # break releases; harden-runner's global C2/exfil blocklist still applies. (egress audit v6.5.0)
           egress-policy: audit
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
 
       - name: Publish to TestPyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           attestations: true
           repository-url: https://test.pypi.org/legacy/
@@ -213,20 +263,20 @@ jobs:
       id-token: write
     steps:
       - name: Harden runner network audit
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           # 'audit' (not 'block') by design: these jobs hit rotating GitHub Actions artifact
           # endpoints with no wildcard support in allowed-endpoints, so an exact block list would
           # break releases; harden-runner's global C2/exfil blocklist still applies. (egress audit v6.5.0)
           egress-policy: audit
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           attestations: true
           skip-existing: true

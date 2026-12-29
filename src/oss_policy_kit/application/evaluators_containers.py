@@ -27,8 +27,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from oss_policy_kit.application.evaluators_common import strip_dockerfile_comments
+from oss_policy_kit.application.evaluators_common import DOCKERFILE_SCAN_LIMIT, strip_dockerfile_comments
 from oss_policy_kit.domain.models import ControlStatus, EvalOutcome
+from oss_policy_kit.infrastructure.source_text import decode_source_detail
 
 # The leading run is possessive. ``FROM`` cannot begin with a space or a tab, so every
 # shorter length the greedy form backtracks into fails for the same reason the longest one
@@ -39,7 +40,7 @@ from oss_policy_kit.domain.models import ControlStatus, EvalOutcome
 # was ~1.6x faster, not asymptotically better. Kept because it cannot degrade, not because
 # a blowup was reproduced.
 _DOCKER_FROM_RE = re.compile(r"^[ \t]*+FROM[ \t]+([^\n]+)$", re.MULTILINE | re.IGNORECASE)
-_HEALTHCHECK_RE = re.compile(r"^\s*HEALTHCHECK\b", re.MULTILINE | re.IGNORECASE)
+_HEALTHCHECK_RE = re.compile(r"^[^\S\n]*HEALTHCHECK\b", re.MULTILINE | re.IGNORECASE)
 # The repetition is bounded rather than open-ended. ``[^|\n]+`` cannot match the ``|`` that
 # has to follow it, so on a long RUN line with no pipe the engine walks the whole tail, fails,
 # and retries from the next start position -- quadratic in the line length, on a Dockerfile
@@ -69,18 +70,160 @@ def _find_dockerfiles(repo: Path) -> list[Path]:
     return find_dockerfiles(repo)
 
 
+def _find_dockerfiles_capped(repo: Path) -> tuple[list[Path], bool]:
+    """As :func:`_find_dockerfiles`, plus whether the cap hid any file from the caller.
+
+    What decides whether a control needs this is the DIRECTION of its answer, not which
+    control it is. A control that concludes something from finding a signal is safe under a
+    truncated list: the worst it does is miss a file and report a gap that is already there.
+    A control that concludes something from finding NO signal is not, because the file it did
+    not read is exactly the one that would have changed the answer.
+
+    By that rule, three of the seven here need it:
+
+    * CONT-RUNTIME-003 passes on absence -- it said "no curl|bash across 20 Dockerfile(s)"
+      about a repository with 21, where the 21st piped a download into a shell;
+    * CONT-RUNTIME-005 and CONT-RUNTIME-006 answer ``not-applicable`` on absence -- "No
+      apt-get install lines detected in any Dockerfile", over a 25th Dockerfile running
+      ``apt-get install``. ``not-applicable`` reads like a shrug and is a positive claim about
+      the repository, and it is the one state no summary counts.
+
+    This docstring previously said only CONT-RUNTIME-003 needed it, because "the other
+    controls pass on finding one good file". That is true of CONT-RUNTIME-001 and
+    CONT-RUNTIME-002 and it silently swept in the two that answer on absence.
+
+    CONT-RUNTIME-001 and CONT-RUNTIME-002 still keep their verdicts under truncation: their
+    absence answer is a FAIL, and ``manual-review-required`` trips no ``--fail-on fail``, so
+    withdrawing there would clear a real gap out of a pipeline that was correctly red. They
+    state their scope instead, through :func:`_truncation_clause`.
+    """
+
+    from oss_policy_kit.application.evaluators_common import find_dockerfiles_capped
+
+    return find_dockerfiles_capped(repo)
+
+
 def _read_text(path: Path) -> str:
+    """Read a Dockerfile out of the audited repository.
+
+    ``decode_source`` and not ``read_text(errors="replace")``: a UTF-16 Dockerfile read as
+    UTF-8 arrives as mojibake, every line pattern misses, and the control then says what it
+    says when it genuinely found nothing. Measured on the same content written twice:
+
+        Dockerfile in UTF-8   CONT-IMAGE-001 = FAIL  "FROM instruction(s) without digest pin"
+        Dockerfile in UTF-16  CONT-IMAGE-001 = PASS  "All FROM instructions use digest-pinned"
+
+    A positive claim, produced by any Windows editor that saves as UTF-16. The same class was
+    fixed in the workflow, IaC, k8s and YAML readers; this one was missed, which is why the
+    guard beside it now derives the rule from the source rather than from a list of readers
+    somebody remembered.
+    """
+
+    return _read_text_or_none(path) or ""
+
+
+def _read_text_or_none(path: Path) -> str | None:
+    """As :func:`_read_text`, but ``None`` when the file could not be read at all.
+
+    Three of the seven controls here conclude something from finding no signal, so for those
+    "" and "unreadable" are the same value with opposite meanings. CONT-RUNTIME-003 passes on
+    no signal; CONT-RUNTIME-005 and CONT-RUNTIME-006 answer not-applicable on it.
+
+    This docstring used to say "six of the seven ... fail when they find no signal", and that
+    sentence is what exempted 005 and 006 from the first sweep. They do not fail on no signal;
+    they declare themselves not applicable, which is equally a positive claim about the
+    repository. Measured: a Dockerfile running `apt-get install` behind a read error moved
+    CONT-RUNTIME-005 and CONT-RUNTIME-006 from FAIL to not-applicable, "No apt-get install
+    lines detected in any Dockerfile".
+    """
+
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        # Imported here rather than at module scope: `evaluators/__init__` imports this
+        # module, so a top-level import of `evaluators._shared` runs that __init__ again
+        # and the package is only partially initialised. sys.modules makes the repeat cost
+        # nothing after the first call.
+        from oss_policy_kit.application.evaluators._shared import capped_repo_bytes
+
+        read = decode_source_detail(capped_repo_bytes(path, label="Dockerfile"))
     except OSError:
+        return None
+    # A wide Dockerfile whose stride broke decodes to mojibake, in which no line pattern
+    # matches. Indistinguishable from an empty file by its text, and the opposite of it by
+    # meaning, so it takes the unreadable answer.
+    return None if read.wide_unhonoured else read.text
+
+
+def _truncation_clause(truncated: bool) -> str:
+    """A sentence to append to an absence claim when the cap hid files from it.
+
+    For the two controls whose absence answer is a FAIL. The verdict is right either way and
+    the remediation applies either way; the sentence was the part that overstated its reach,
+    saying "No HEALTHCHECK declared in any Dockerfile" about a repository whose 25th Dockerfile
+    was never opened.
+    """
+
+    if not truncated:
         return ""
+    return (
+        f" The repository holds more than {DOCKERFILE_SCAN_LIMIT} Dockerfiles and only the "
+        f"first {DOCKERFILE_SCAN_LIMIT} were read, so this result does not cover the rest."
+    )
+
+
+def _cannot_tell_over_unread(what: str, unread: list[Path]) -> EvalOutcome:
+    """Refuse to call a control ``not-applicable`` over Dockerfiles nobody could read.
+
+    The sibling of :func:`_cannot_tell_past_the_cap`. That one covers files the cap hid; this
+    one covers files the cap admitted and the reader could not decode. Both withdraw the same
+    state and neither touches a FAIL, because the offender branches run first.
+    """
+
+    names = ", ".join(sorted(p.name for p in unread[:5]))
+    return EvalOutcome(
+        status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+        reason=(
+            f"Cannot confirm this repository has no {what}. None was found in what was read, "
+            f"but {names} could not be read at all."
+        ),
+        remediation=(
+            "Save the listed Dockerfile(s) as UTF-8, or as UTF-16/UTF-32 with a byte-order "
+            "mark, make them readable, then re-run evaluation."
+        ),
+        evidence_sources=[str(p.resolve()) for p in unread],
+        confidence="low",
+    )
+
+
+def _cannot_tell_past_the_cap(what: str, dockerfiles: list[Path]) -> EvalOutcome:
+    """Refuse to call a control ``not-applicable`` over files the cap hid.
+
+    ``not-applicable`` is a claim that this repository does not do the thing, and a scan that
+    stopped at twenty files cannot make it. Withdraws only that state, never a FAIL: the
+    offender branches of both callers run first.
+    """
+
+    return EvalOutcome(
+        status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+        reason=(
+            f"Cannot confirm this repository has no {what}. None was found in what was read, but "
+            f"it holds more than {DOCKERFILE_SCAN_LIMIT} Dockerfiles and only the first "
+            f"{DOCKERFILE_SCAN_LIMIT} were read."
+        ),
+        remediation=(
+            "Reduce the number of Dockerfiles, or scan the remaining paths separately, then "
+            "re-run. Until then this control claims nothing either way; run with "
+            "'--fail-on degraded' to treat it as a failure."
+        ),
+        evidence_sources=[str(p.resolve()) for p in dockerfiles],
+        confidence="low",
+    )
 
 
 def _na_no_dockerfile() -> EvalOutcome:
     return EvalOutcome(
         status=ControlStatus.NOT_APPLICABLE,
-        reason="No Dockerfile detected in the repository.",
-        remediation="Not applicable until a Dockerfile is added.",
+        reason="No Dockerfile or Containerfile detected in the repository.",
+        remediation="Not applicable until a Dockerfile or Containerfile is added.",
         evidence_sources=[],
         confidence="high",
     )
@@ -94,17 +237,29 @@ def _na_no_dockerfile() -> EvalOutcome:
 def eval_cont_runtime_001(ctx: Any) -> EvalOutcome:
     """CONT-RUNTIME-001: at least one Dockerfile uses a multi-stage build."""
 
-    dockerfiles = _find_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return _na_no_dockerfile()
     single_stage: list[Path] = []
     for df in dockerfiles:
         text = _read_text(df)
         froms = _DOCKER_FROM_RE.findall(text)
-        if len(froms) >= 2 or any(re.search(r"\sAS\s+\S+", f, re.IGNORECASE) for f in froms):
+        # A multi-stage build is two or more `FROM` instructions. Nothing else.
+        #
+        # This also accepted any single `FROM ... AS <name>`, and naming a stage is not
+        # building in stages: `FROM ubuntu:22.04 AS build` alone is one stage that happens to
+        # have a label, and it earned "Multi-stage build detected in Dockerfile" and a PASS.
+        # The control exists to check that the shipped image is not the build image, and a
+        # one-stage build ships exactly the build image however it is labelled.
+        #
+        # A commented-out `# FROM ...` does not count either, and that needs no extra work
+        # here: `_DOCKER_FROM_RE` anchors at the start of the line and `#` is not whitespace.
+        # Verified rather than assumed, because this repository has shipped a control that
+        # read a commented-out step as a live one.
+        if len(froms) >= 2:
             return EvalOutcome(
                 status=ControlStatus.PASS,
-                reason=f"Multi-stage build detected in {df.name}.",
+                reason=f"Multi-stage build detected in {df.name} ({len(froms)} stages).",
                 remediation="Keep the final stage minimal and copy only release artefacts from build stages.",
                 evidence_sources=[str(df.resolve())],
                 confidence="medium",
@@ -113,7 +268,7 @@ def eval_cont_runtime_001(ctx: Any) -> EvalOutcome:
     sample = ", ".join(p.name for p in single_stage[:3])
     return EvalOutcome(
         status=ControlStatus.FAIL,
-        reason=f"No multi-stage Dockerfile found (single-stage: {sample}).",
+        reason=f"No multi-stage Dockerfile found (single-stage: {sample}).{_truncation_clause(truncated)}",
         remediation=(
             "Convert the build to a multi-stage Dockerfile: a 'builder' stage that compiles, then a "
             "minimal final stage that only COPYs the release artefact. Reduces image size and CVE surface."
@@ -131,7 +286,7 @@ def eval_cont_runtime_001(ctx: Any) -> EvalOutcome:
 def eval_cont_runtime_002(ctx: Any) -> EvalOutcome:
     """CONT-RUNTIME-002: at least one Dockerfile declares a HEALTHCHECK instruction."""
 
-    dockerfiles = _find_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return _na_no_dockerfile()
     missing: list[Path] = []
@@ -148,7 +303,7 @@ def eval_cont_runtime_002(ctx: Any) -> EvalOutcome:
     sample = ", ".join(p.name for p in missing[:3])
     return EvalOutcome(
         status=ControlStatus.FAIL,
-        reason=f"No HEALTHCHECK declared in any Dockerfile ({sample}).",
+        reason=f"No HEALTHCHECK declared in any Dockerfile ({sample}).{_truncation_clause(truncated)}",
         remediation=(
             "Add a HEALTHCHECK instruction so orchestrators (Kubernetes, ECS, Compose) "
             "can detect a stuck process and restart the container."
@@ -166,17 +321,46 @@ def eval_cont_runtime_002(ctx: Any) -> EvalOutcome:
 def eval_cont_runtime_003(ctx: Any) -> EvalOutcome:
     """CONT-RUNTIME-003: Dockerfile RUN instructions do not pipe network downloads to a shell."""
 
-    dockerfiles = _find_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return _na_no_dockerfile()
     offenders: list[Path] = []
+    unread: list[str] = []
     for df in dockerfiles:
         # `strip_dockerfile_comments` already existed for exactly this and was not applied
         # here, so a `# curl … | sh` line explaining what NOT to do failed the control. A
         # commented-out instruction does not run, and this control is about what runs.
-        if _CURL_BASH_RE.search(strip_dockerfile_comments(_read_text(df))):
+        text = _read_text_or_none(df)
+        if text is None:
+            unread.append(f"{df.name}: it could not be read")
+            continue
+        if _CURL_BASH_RE.search(strip_dockerfile_comments(text)):
             offenders.append(df)
     if not offenders:
+        # Only ever in place of the PASS. An offender found anywhere still fails, because
+        # `manual-review-required` satisfies `--fail-on fail` and would clear a real
+        # curl-into-shell out of a pipeline that was correctly red.
+        gaps = list(unread)
+        if truncated:
+            gaps.append(
+                f"the repository holds more than {DOCKERFILE_SCAN_LIMIT} Dockerfiles and only "
+                f"the first {DOCKERFILE_SCAN_LIMIT} were read"
+            )
+        if gaps:
+            return EvalOutcome(
+                status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+                reason=(
+                    "Cannot confirm no Dockerfile pipes a download into a shell. None was found "
+                    "in what was read, but " + "; ".join(gaps[:3]) + (" (and more)" if len(gaps) > 3 else "") + "."
+                ),
+                remediation=(
+                    "Make the listed file(s) readable, or reduce the number of Dockerfiles, then "
+                    "re-run. Until then this control claims nothing either way; run with "
+                    "'--fail-on degraded' to treat it as a failure."
+                ),
+                evidence_sources=[str(p.resolve()) for p in dockerfiles],
+                confidence="low",
+            )
         return EvalOutcome(
             status=ControlStatus.PASS,
             reason=f"No curl|bash / wget|sh pattern detected across {len(dockerfiles)} Dockerfile(s).",
@@ -239,13 +423,18 @@ def eval_cont_runtime_005(ctx: Any) -> EvalOutcome:
 
     from oss_policy_kit.application.evaluators_common import strip_dockerfile_comments
 
-    dockerfiles = _find_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return _na_no_dockerfile()
     offenders: list[Path] = []
+    unread: list[Path] = []
     apt_used = False
     for df in dockerfiles:
-        text = strip_dockerfile_comments(_read_text(df))
+        raw = _read_text_or_none(df)
+        if raw is None:
+            unread.append(df)
+            continue
+        text = strip_dockerfile_comments(raw)
         if not _APT_INSTALL_RE.search(text):
             continue
         apt_used = True
@@ -255,6 +444,12 @@ def eval_cont_runtime_005(ctx: Any) -> EvalOutcome:
             continue
         offenders.append(df)
     if not apt_used:
+        # Ordered behind the offender scan below? No -- `apt_used` is False here, so there are
+        # no offenders to lose. This only ever replaces `not-applicable`.
+        if truncated:
+            return _cannot_tell_past_the_cap("apt-get install line", dockerfiles)
+        if unread:
+            return _cannot_tell_over_unread("apt-get install line", unread)
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
             reason="No apt-get install lines detected in any Dockerfile.",
@@ -302,27 +497,41 @@ def _dockerfile_install_pin_state(df: Path) -> tuple[bool, bool]:
     return relevant, False
 
 
-def _scan_pkg_pinning(dockerfiles: list[Path]) -> tuple[list[Path], bool]:
-    """Return ``(offenders, saw_install_line)`` for unpinned apt/apk install lines."""
+def _scan_pkg_pinning(dockerfiles: list[Path]) -> tuple[list[Path], bool, list[Path]]:
+    """Return ``(offenders, saw_install_line, unread)`` for unpinned apt/apk install lines.
+
+    ``saw_install_line`` is False for two different reasons -- no Dockerfile installs packages,
+    or a Dockerfile was never legible -- and CONT-RUNTIME-006 reported the first for both.
+    """
 
     offenders: list[Path] = []
     relevant = False
+    unread: list[Path] = []
     for df in dockerfiles:
+        if _read_text_or_none(df) is None:
+            unread.append(df)
+            continue
         df_relevant, unpinned = _dockerfile_install_pin_state(df)
         relevant = relevant or df_relevant
         if unpinned and df not in offenders:
             offenders.append(df)
-    return offenders, relevant
+    return offenders, relevant, unread
 
 
 def eval_cont_runtime_006(ctx: Any) -> EvalOutcome:
     """CONT-RUNTIME-006: apt/apk install lines pin package versions (pkg=ver) when present."""
 
-    dockerfiles = _find_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return _na_no_dockerfile()
-    offenders, relevant = _scan_pkg_pinning(dockerfiles)
+    offenders, relevant, unread = _scan_pkg_pinning(dockerfiles)
     if not relevant:
+        # Same shape as CONT-RUNTIME-005 and found by sweeping its sibling: "nothing to pin"
+        # is a claim about the whole repository, made from the first twenty Dockerfiles.
+        if truncated:
+            return _cannot_tell_past_the_cap("apt or apk install line", dockerfiles)
+        if unread:
+            return _cannot_tell_over_unread("apt or apk install line", unread)
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
             reason="No apt/apk install lines detected; nothing to pin.",

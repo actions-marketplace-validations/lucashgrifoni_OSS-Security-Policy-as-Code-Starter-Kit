@@ -21,11 +21,11 @@ The **catalog `assurance` field** classifies how a control proves its conclusion
 
 The **`reports/2.0` Evidence Model v2** (visible per result in `evaluation-report.json` under `project_evidence`) projects a richer trust picture using these keys (full reference in [docs/reports-contract-v2.0.md](../reports-contract-v2.0.md)):
 
-- **`source_type`**: where the conclusion came from — `clone_file`, `workflow_yaml`, `pipeline_yaml`, `evidence_json`, `api_collected`, `heuristic_signal`, etc.
-- **`collection_method`**: how it was gathered — `clone_inspection`, `workflow_yaml_parse`, `evidence_attestation`, `api_collected`, `keyword_match`, etc.
-- **`trust_level`**: derived semantic level — `verified` (high), `attested`, `observed`, `heuristic` (lowest). Keyword-only matches cap trust at `heuristic` even when the status is `pass`.
-- **`attestation_status`**: `signed`, `self_attested`, `none`. Promoted from `self_attested` to `signed` only when the control source is `api_collected` and an `attested_by` value is present.
-- **`freshness_status`**: `fresh`, `stale`, `unknown`. Driven by `extra.collected_at` (ISO8601) on live evidence; without it, the projection emits `unknown`.
+- **`source_type`**: where the conclusion came from — one of `static_clone`, `heuristic_signal`, `user_supplied`, `api_collected`, `manual_review`, `not_observable`. That is the complete set the projection emits.
+- **`collection_method`**: how it was gathered — one of `static`, `live`, `manual`, carried straight from the evaluator's `evidence_collection_method`.
+- **`trust_level`**: derived semantic level — one of `verified` (highest), `declared`, `inferred`, `unobserved` (lowest). A keyword-only signal caps at `inferred` even when the status is `pass`; only a *fresh and attested* `api_collected` source reaches `verified`.
+- **`attestation_status`**: `signed`, `self_attested`, `none`, or `not_applicable` (on `manual_review` / `not_observable`). Promoted from `self_attested` to `signed` only when the control source is `api_collected` and an `attested_by` value is present.
+- **`freshness_status`**: `fresh`, `stale`, `unknown`, or `not_applicable`. Clone-visible facts have no freshness window and project to `not_applicable` — which is what every row of a stock static run carries. `fresh` / `stale` are driven by `extra.collected_at` (ISO8601) on live evidence; live evidence without it projects to `unknown`.
 - **`evidence_required`**: boolean — true on `evidence-backed` catalog controls; surfaces explicitly in `reports/2.0`.
 - **`limitations`**: free-form strings explaining why a result cannot project to a higher trust level (for example, `keyword-only signal cannot project to verified`).
 
@@ -59,7 +59,7 @@ Use this matrix as an operator shortcut (derived from current bundled profile in
 
 ## `maturity_label` glossary and recommended `--fail-on`
 
-`python -m oss_policy_kit profiles --format json` exposes a `maturity_label` field per profile. The label is a stable operator-facing string; the table below maps each label to the gate we recommend you actually wire in CI.
+`python -P -m oss_policy_kit profiles --format json` exposes a `maturity_label` field per profile. The label is a stable operator-facing string; the table below maps each label to the gate we recommend you actually wire in CI.
 
 | `maturity_label` | Example profiles | Recommended `--fail-on` | Evidence expectation |
 | --- | --- | --- | --- |
@@ -190,7 +190,7 @@ Starting in v5.4.0 the kit also ships **bundled framework alignment profiles** (
 | gitlab-release-hardening-2 | 29 | release ladder | no | 15 / 13 / 1 |
 | gitlab-release-hardening-3 | 36 | release hard-gate (extreme) | **yes** | 15 / 15 / 6 |
 
-> **Source for counts**: `python -m oss_policy_kit profiles --format json` (`controls` and `assurance_mix`) against the bundled catalog in this revision. Counts evolve as new controls are folded into existing profiles; the JSON output is the canonical source of truth for any given build.
+> **Source for counts**: `python -P -m oss_policy_kit profiles --format json` (`controls` and `assurance_mix`) against the bundled catalog in this revision. Counts evolve as new controls are folded into existing profiles; the JSON output is the canonical source of truth for any given build.
 
 ### Framework alignment profiles (v5.4.0)
 
@@ -243,7 +243,7 @@ The hardened fixture is strong for the single-platform extreme tracks, but it is
 
 Extreme profiles (`*-level-3`, `*-release-hardening-3`) intentionally embed evidence-backed controls so that a `pass` on a hard gate reflects something more than clone-visible signals. The trade-off is that **without `collect-evidence` (or hand-filled evidence files matching the bundled schemas), some controls will land on `manual-review-required`, `not-applicable`, or stay at lower confidence**. That is not a defect — it is the difference between *clone-visible* checks and *evidence-backed* checks.
 
-The proportion of evidence-backed controls per extreme profile (source: `python -m oss_policy_kit profiles --format json` against the bundled catalog in this revision):
+The proportion of evidence-backed controls per extreme profile (source: `python -P -m oss_policy_kit profiles --format json` against the bundled catalog in this revision):
 
 | Profile | Total controls | Evidence-backed | % evidence-backed |
 | --- | ---: | ---: | ---: |

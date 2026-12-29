@@ -23,9 +23,9 @@ posture score.
 ### Path 1 - Manual scaffold (dry runs and local rehearsals)
 
 ```bash
-python -m oss_policy_kit scaffold-evidence --target . --platform github
-python -m oss_policy_kit scaffold-evidence --target . --platform aws
-python -m oss_policy_kit scaffold-evidence --target . --platform azure
+python -P -m oss_policy_kit scaffold-evidence --target . --platform github
+python -P -m oss_policy_kit scaffold-evidence --target . --platform aws
+python -P -m oss_policy_kit scaffold-evidence --target . --platform azure
 ```
 
 This creates template JSON files under `.oss-policy-kit/evidence/` that must
@@ -38,16 +38,16 @@ Use `--force` to overwrite an existing scaffold when re-seeding a dry run.
 
 ```bash
 # GitHub
-GITHUB_TOKEN=... python -m oss_policy_kit collect-evidence \
+GITHUB_TOKEN=... python -P -m oss_policy_kit collect-evidence \
     --target . --platform github --repo owner/repo
 
 # AWS (boto3 credential chain, plus optional env vars)
 AWS_CODEBUILD_PROJECT=... AWS_CODEPIPELINE_NAME=... \
-    python -m oss_policy_kit collect-evidence --target . --platform aws
+    python -P -m oss_policy_kit collect-evidence --target . --platform aws
 
 # Azure DevOps
 AZURE_DEVOPS_ORG=... AZURE_DEVOPS_TOKEN=... \
-    python -m oss_policy_kit collect-evidence --target . --platform azure \
+    python -P -m oss_policy_kit collect-evidence --target . --platform azure \
     --repo ProjectName/repoName
 ```
 
@@ -59,7 +59,7 @@ attestations to `pass` with higher confidence, instead of the
 Preview what would be written without calling remote APIs:
 
 ```bash
-python -m oss_policy_kit collect-evidence --target . --platform github --dry-run
+python -P -m oss_policy_kit collect-evidence --target . --platform github --dry-run
 ```
 
 ## Recommended ladder per CI moment
@@ -79,16 +79,25 @@ not be used as release gates.
 
 ## Reading the report
 
-The report JSON (under `--output-dir`) contains a `results` array (one entry
-per control) and a `summary_by_status` dict. Status values you should know:
+The report JSON (under `--output-dir`) contains a `controls` array (one entry
+per control) and a `summary_by_status` dict keyed by state. Each entry carries a
+`state`, a human-readable `message`, and, where the state needs refining, a
+`reason` sub-code.
 
-- `pass`, `fail`: self-explanatory.
-- `not-applicable`: control does not apply to this target.
-- `manual-review-required`: automation cannot conclude; a human decides.
-- `not-evaluated`: evidence was present but invalid (placeholders, malformed).
-- `self-attested`: local evidence exists, but trust depends on maintainer
-  honesty or platform confirmation.
-- `waived`: a waiver entry explicitly excepts this control.
+The six states are:
+
+- `PASS`, `FAIL`: self-explanatory.
+- `NOT_APPLICABLE`: the control does not apply to this target.
+- `ATTESTED`: the verdict rests on a verified attestation.
+- `SELF_ATTESTED`: the verdict rests on the project's own self-reported
+  evidence, which the kit records rather than verifies.
+- `UNKNOWN`: no verdict could be produced, and `reason` says why. The complete
+  set is `manual-review-required`, `waived`, `skipped-by-flag`,
+  `evaluator-error`, `not-evaluated` and `not-observable-in-clone`.
+
+A consumer that branched on the pre-2.0 lowercase names — `pass`, `skipped`,
+`error`, `waived`, `not-evaluated` — branches on `state` and `reason` instead.
+`docs/reports-contract-v2.0.md` maps every old name to its replacement.
 
 For the full wire schema of the report JSON, see
 [`docs/reports-contract-v2.0.md`](reports-contract-v2.0.md) and the schema
@@ -109,7 +118,7 @@ posture percent when different controls are in `pass` vs `fail`. Treat
   real data (or use `collect-evidence`).
 - **Score stuck at 0%**: usually the target folder has no
   `.github/workflows/`, no `buildspec.yml`, no Azure pipeline YAML in a supported path. Run
-  `python -m oss_policy_kit recommend-profile --target .` to see which
+  `python -P -m oss_policy_kit recommend-profile --target .` to see which
   profile family actually fits the repository shape.
 - **"Signal came from supplemental evidence only"**: the profile produced a
   `pass` from Scorecard JSON or equivalent supplemental input rather than
@@ -123,11 +132,11 @@ posture percent when different controls are in `pass` vs `fail`. Treat
 
 ```bash
 # 1. Collect evidence from the GitHub API (read-only PAT with repo:read)
-GITHUB_TOKEN=$GH_PAT python -m oss_policy_kit collect-evidence \
+GITHUB_TOKEN=$GH_PAT python -P -m oss_policy_kit collect-evidence \
     --target . --platform github --repo owner/repo
 
 # 2. Evaluate with the strict L3 profile and fail on any fail
-python -m oss_policy_kit evaluate \
+python -P -m oss_policy_kit evaluate \
     --target . \
     --profile github-level-3 \
     --output-dir ./out/release-gate \
@@ -139,9 +148,10 @@ cat ./out/release-gate/evaluation-report.json | jq '.summary_by_status,
     .operational_warnings'
 ```
 
-If `operational_warnings` remains empty and `summary_by_status` shows only
-`pass`, `self-attested`, `not-applicable`, and `waived`, the release gate
-is clean.
+If `operational_warnings` remains empty and `summary_by_status` shows no
+`FAIL`, the release gate is clean. `UNKNOWN` deserves a look before you
+accept it: `reason: "waived"` is a decision somebody made, while
+`reason: "manual-review-required"` is a question nobody has answered yet.
 
 ### Reading `Operational warnings (N)` on stderr
 

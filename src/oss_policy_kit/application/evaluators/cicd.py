@@ -9,12 +9,14 @@ from oss_policy_kit.application.evaluators._shared import (
     _CODEQL_ACTION_PATTERNS,
     _GITIGNORE_SECRET_FRAGMENTS,
     _KEYWORD_CI_SIGNAL_WARN,
+    _OSV_SARIF_RELPATH,
     _REUSABLE_WORKFLOW_USES_LINE,
     _SAST_SEMGREP_EVIDENCE_FILENAME,
     _SAST_SEMGREP_SCHEMA_PREFIX,
     _SECRET_SCAN_EXTRA_PATTERNS,
     _SECRET_SCAN_TOKENS,
     _SUPPLEMENTAL_SIGNAL_WARN,
+    EVIDENCE_PREVIEW_LIMIT,
     ControlStatus,
     EvalContext,
     EvalOutcome,
@@ -22,15 +24,23 @@ from oss_policy_kit.application.evaluators._shared import (
     Path,
     _eval_sarif_adapter,
     _iter_structured_workflow_uses_with_location,
+    _load_sarif_runs,
     _lockfile_has_content,
     _parse_zizmor_severity_properties,
     _python_lock_or_pins,
     _reusable_workflow_ref_has_full_sha,
+    _safe_float,
+    _sarif_rule_scores,
+    capped_repo_text,
     checks_as_map,
     contextlib,
     load_yaml_file,
+    preview_evidence_paths,
+    unchecked_workflow_paths,
+    unchecked_workflows_note,
+    unread_workflow_degradation,
 )
-from oss_policy_kit.application.evaluators_common import read_scanner_evidence
+from oss_policy_kit.application.evaluators_common import as_mapping, read_scanner_evidence, strip_yaml_comments
 
 _NO_WORKFLOWS_REASON = "No workflows present."
 
@@ -111,6 +121,13 @@ def eval_ci_danger_007(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[str(p.resolve()) for p in ctx.workflows.uses_pull_request_target],
             confidence="medium",
         )
+    degraded = unread_workflow_degradation(
+        ctx.workflows,
+        claim="Absence of pull_request_target",
+        remediation="Reduce the oversized workflow, or split it, then re-run evaluation.",
+    )
+    if degraded is not None:
+        return degraded
     return EvalOutcome(
         status=ControlStatus.PASS,
         reason="No pull_request_target detected in workflows.",
@@ -132,14 +149,27 @@ def eval_ci_pin_008(ctx: EvalContext) -> EvalOutcome:
             confidence="high",
         )
     if ctx.workflows.mutable_action_refs:
-        sample = ctx.workflows.mutable_action_refs[0]
+        refs = ctx.workflows.mutable_action_refs
+        files = {path.name for path, _ in refs}
+        shown = [f"{path.name}: {ref}" for path, ref in refs[:EVIDENCE_PREVIEW_LIMIT]]
+        remainder = f" Listing {len(shown)} of {len(refs)}." if len(refs) > len(shown) else ""
         return EvalOutcome(
             status=ControlStatus.FAIL,
-            reason="Mutable action references (tags/branches) detected.",
+            reason=(
+                f"{len(refs)} mutable action reference(s) (tags/branches) detected "
+                f"across {len(files)} workflow file(s).{remainder}"
+            ),
             remediation="Pin actions to immutable SHAs (40-char commit) from trusted repos.",
-            evidence_sources=[f"{sample[0].name}: {sample[1]}"],
+            evidence_sources=shown,
             confidence="medium",
         )
+    degraded = unread_workflow_degradation(
+        ctx.workflows,
+        claim="Absence of mutable action pins",
+        remediation="Reduce the oversized workflow, or split it, then re-run evaluation.",
+    )
+    if degraded is not None:
+        return degraded
     if ctx.workflows.parse_errors:
         pe_names = ", ".join(sorted({p.name for p, _ in ctx.workflows.parse_errors}))
         return EvalOutcome(
@@ -172,24 +202,37 @@ def eval_ci_least_009(ctx: EvalContext) -> EvalOutcome:
             confidence="high",
         )
     if ctx.workflows.suspicious_permissions:
-        item = ctx.workflows.suspicious_permissions[0]
+        items = ctx.workflows.suspicious_permissions
+        detail = "; ".join(f"{path.name}: {value}" for path, value in items[:EVIDENCE_PREVIEW_LIMIT])
+        remainder = (
+            f" (listing {EVIDENCE_PREVIEW_LIMIT} of {len(items)})" if len(items) > EVIDENCE_PREVIEW_LIMIT else ""
+        )
         return EvalOutcome(
             status=ControlStatus.FAIL,
-            reason=f"Broad workflow permissions in {item[0].name}: {item[1]}",
+            reason=f"Broad workflow permissions in {len(items)} workflow file(s){remainder}: {detail}",
             remediation="Narrow permissions; prefer job-level permissions scoped to the minimum.",
-            evidence_sources=[str(item[0].resolve())],
+            evidence_sources=preview_evidence_paths(path for path, _ in items),
             confidence="medium",
         )
     if ctx.workflows.implicit_permission_risks:
-        wf, job, detail = ctx.workflows.implicit_permission_risks[0]
+        risks = ctx.workflows.implicit_permission_risks
+        # Each detail is a full sentence, so enumerating five of them buries the count that
+        # matters. Locations are short: list those, and carry one detail as the worked example.
+        places = list(dict.fromkeys(f"{wf.name} ({job})" for wf, job, _ in risks))
+        shown = ", ".join(places[:EVIDENCE_PREVIEW_LIMIT])
+        remainder = f", +{len(places) - EVIDENCE_PREVIEW_LIMIT} more" if len(places) > EVIDENCE_PREVIEW_LIMIT else ""
+        first_detail = risks[0][2]
         return EvalOutcome(
             status=ControlStatus.FAIL,
-            reason=f"Implicit broad-permissions risk in {wf.name} ({job}): {detail}",
+            reason=(
+                f"Implicit broad-permissions risk in {len(risks)} finding(s) across "
+                f"{len(places)} workflow job(s) [{shown}{remainder}]. First: {first_detail}"
+            ),
             remediation=(
                 "Add explicit `permissions:` on the affected job (or narrow workflow-level defaults) "
                 "when using checkout tokens, image pushes, releases, or cloud deploy steps."
             ),
-            evidence_sources=[str(wf.resolve())],
+            evidence_sources=preview_evidence_paths(wf for wf, _, _ in risks),
             confidence="medium",
         )
     if ctx.workflows.parse_errors:
@@ -218,7 +261,13 @@ def _codeql_action_outcome(ctx: EvalContext) -> EvalOutcome | None:
 
     for p in ctx.workflows.workflow_paths:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace")
+            # Comments blanked first. This matched the raw file, so a CodeQL step someone
+            # had commented out -- the ordinary way a team parks a job it means to restore
+            # -- still satisfied the substring and earned a PASS at high confidence for a
+            # scan that does not run. A comment cannot change what a pipeline does, so it
+            # must not change a verdict. `strip_yaml_comments` keeps every line and column,
+            # so the file this reports still points where it did.
+            text = strip_yaml_comments(capped_repo_text(p))
             if any(pat in text for pat in _CODEQL_ACTION_PATTERNS):
                 return EvalOutcome(
                     status=ControlStatus.PASS,
@@ -280,14 +329,24 @@ def eval_sec_codeql_010(ctx: EvalContext) -> EvalOutcome:
         return scorecard_outcome
     return EvalOutcome(
         status=ControlStatus.FAIL,
-        reason="No CodeQL (or equivalent) signal in local workflows.",
+        reason=f"No CodeQL (or equivalent) signal in local workflows.{unchecked_workflows_note(ctx.workflows)}",
         remediation="Add GitHub CodeQL workflow or equivalent SAST in CI.",
-        evidence_sources=[],
+        evidence_sources=unchecked_workflow_paths(ctx.workflows),
         confidence="medium",
     )
 
 
 def eval_sec_deprev_011(ctx: EvalContext) -> EvalOutcome:
+    """SEC-DEPREV-011: dependency review runs on pull requests.
+
+    The absence answer here is a FAIL, which makes this the one control in the workflow family
+    that cannot use :func:`unread_workflow_degradation`. Seven siblings withdraw a PASS when a
+    workflow will not parse; withdrawing this one would take a failure out of ``--fail-on
+    fail``. So it keeps the verdict and states its scope instead -- the sentence used to claim
+    the repository had no dependency review, about a `deps.yml` that ran exactly that action
+    and happened to be indented with tabs.
+    """
+
     if ctx.workflows.has_dependency_review:
         return EvalOutcome(
             status=ControlStatus.PASS,
@@ -296,12 +355,16 @@ def eval_sec_deprev_011(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="medium",
         )
+    unchecked = unchecked_workflows_note(ctx.workflows)
     return EvalOutcome(
         status=ControlStatus.FAIL,
-        reason="No dependency-review-action detected in workflows.",
-        remediation="Add GitHub Dependency Review to pull request workflows.",
-        evidence_sources=[],
-        confidence="medium",
+        reason=f"No dependency-review-action detected in workflows.{unchecked}",
+        remediation=(
+            "Add GitHub Dependency Review to pull request workflows."
+            + (" Fix the unreadable workflow first, so this control can see all of them." if unchecked else "")
+        ),
+        evidence_sources=unchecked_workflow_paths(ctx.workflows),
+        confidence="low" if unchecked else "medium",
     )
 
 
@@ -311,7 +374,7 @@ def eval_sec_secrets_050(ctx: EvalContext) -> EvalOutcome:
     texts: list[tuple[Path, str]] = []
     for p in paths:
         with contextlib.suppress(OSError):
-            texts.append((p, p.read_text(encoding="utf-8", errors="replace")))
+            texts.append((p, capped_repo_text(p)))
     hits: list[Path] = []
     for path, text in texts:
         lower = text.lower()
@@ -347,12 +410,15 @@ def eval_sec_secrets_050(ctx: EvalContext) -> EvalOutcome:
         )
     return EvalOutcome(
         status=ControlStatus.FAIL,
-        reason="No secret scanning tool keyword found in workflow YAML (gitleaks, trufflehog, detect-secrets, etc.).",
+        reason=(
+            "No secret scanning tool keyword found in workflow YAML (gitleaks, trufflehog, "
+            f"detect-secrets, etc.).{unchecked_workflows_note(ctx.workflows)}"
+        ),
         remediation=(
             "Add a secret scanning step to your CI workflow. Example: uses: gitleaks/gitleaks-action@v2 "
             "(pin to a commit SHA in production)."
         ),
-        evidence_sources=[],
+        evidence_sources=unchecked_workflow_paths(ctx.workflows),
         confidence="medium",
     )
 
@@ -371,10 +437,16 @@ def eval_sec_gitignore_051(ctx: EvalContext) -> EvalOutcome:
             confidence="high",
         )
     try:
-        raw = gi.read_text(encoding="utf-8", errors="replace")
+        raw = capped_repo_text(gi)
     except OSError:
         raw = ""
-    low = raw.lower()
+    # Commented lines are dropped before matching. This searched the raw file, so a
+    # `.gitignore` whose patterns had all been commented out -- "we stopped ignoring these
+    # while debugging" -- still reported that it "includes basic secret-protection
+    # patterns". A commented `.env` ignores nothing: the file would be committed. In
+    # `.gitignore` a `#` only opens a comment at the start of a line, so a trailing comment
+    # after a live pattern leaves that pattern in force.
+    low = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#")).lower()
     matched = [frag for frag in _GITIGNORE_SECRET_FRAGMENTS if frag.lower() in low]
     if matched:
         return EvalOutcome(
@@ -489,7 +561,7 @@ def _scan_wfcallsha_structured(doc: dict[str, Any], path: Path, acc: _WfCallShaS
 def _scan_wfcallsha_path(path: Path, acc: _WfCallShaScan) -> None:
     """Scan one workflow file for reusable-workflow SHA pins (structured, regex fallback on parse failure)."""
 
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    raw = capped_repo_text(path)
     try:
         doc = load_yaml_file(path)
     except Exception:  # noqa: BLE001 - fall back to regex scan on any parse error
@@ -514,13 +586,31 @@ def eval_ci_wfcallsha_055(ctx: EvalContext) -> EvalOutcome:
         )
 
     acc = _WfCallShaScan()
+    unread = set(ctx.workflows.unread_paths)
     for path in ctx.workflows.workflow_paths:
-        _scan_wfcallsha_path(path, acc)
+        # A workflow the parser could not read is skipped, not read again here. This read
+        # sat outside any guard, so a `ci.yml` that is a directory raised past the control
+        # and ended the run with exit 2 and no report, in the nine bundled profiles that
+        # carry this control. The parser already recorded the file; the verdict below
+        # refuses to claim anything about it.
+        if path not in unread:
+            _scan_wfcallsha_path(path, acc)
     parse_warns = acc.parse_warns
     call_paths = acc.call_paths
     bad_paths = acc.bad_paths
     bad_evidence_sources = acc.bad_evidence_sources
 
+    # A pin missing from a file that WAS read is a finding whatever the unread file holds,
+    # so the failure is decided first. Both answers below it are statements about absence,
+    # no unpinned call and no call at all, and an unread workflow can hold either (ADR-045).
+    if not bad_paths:
+        degraded = unread_workflow_degradation(
+            ctx.workflows,
+            claim="Full SHA pins on every reusable workflow call",
+            remediation="Make every workflow under .github/workflows readable, then re-run evaluation.",
+        )
+        if degraded is not None:
+            return degraded
     if not call_paths:
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
@@ -722,22 +812,80 @@ def eval_sast_poutine_067(ctx: EvalContext) -> EvalOutcome:
         ctx,
         tool_name="poutine",
         evidence_relpath=".oss-policy-kit/evidence/sast/poutine.sarif.json",
-        scan_command_hint="Run `poutine analyze-local . --format sarif > poutine.sarif.json`",
+        scan_command_hint="Run `poutine analyze_local . --format sarif > poutine.sarif.json`",
         fail_on_error=True,
     )
 
 
+_OSV_BLOCKING_SCORE = 7.0
+
+
+def _osv_scores(runs: list[Any]) -> dict[str, float | None]:
+    """Map each vulnerability in an OSV-Scanner SARIF to its worst CVSS score, or None without one.
+
+    The scanner puts the score on the rule. An enrichment step can put it on the result instead.
+    """
+    scores: dict[str, float | None] = {}
+    for run in runs:
+        by_rule = _sarif_rule_scores(run)
+        for result in run.get("results") or []:
+            ident = str(result.get("ruleId") or "a finding without an ID")
+            props = as_mapping(result.get("properties"))
+            found = (scores.get(ident), by_rule.get(ident), props.get("cvss_score"), props.get("security-severity"))
+            scores[ident] = max((score for score in map(_safe_float, found) if score is not None), default=None)
+    return scores
+
+
+def _named(idents: list[str]) -> str:
+    """Name the first few vulnerabilities and count the rest."""
+    rest = len(idents) - EVIDENCE_PREVIEW_LIMIT
+    return ", ".join(idents[:EVIDENCE_PREVIEW_LIMIT]) + (f" and {rest} more" if rest > 0 else "")
+
+
 def eval_sast_osv_068(ctx: EvalContext) -> EvalOutcome:
-    """SAST-OSV-068: OSV-Scanner v2 SARIF findings (SCA; the kit ingests verdicts, not reachability data)."""
-    return _eval_sarif_adapter(
+    """SAST-OSV-068: OSV-Scanner v2 SARIF findings (SCA; the kit ingests verdicts, not reachability data).
+
+    OSV-Scanner writes every vulnerability as ``warning``, so the level alone never blocks. The CVSS
+    score decides: 7.0 or more fails, and a vulnerability without a score needs a human.
+    """
+    outcome = _eval_sarif_adapter(
         ctx,
         tool_name="osv-scanner",
-        evidence_relpath=".oss-policy-kit/evidence/sast/osv-scanner.sarif.json",
+        evidence_relpath=_OSV_SARIF_RELPATH,
         scan_command_hint=(
             "Run `osv-scanner --format sarif --recursive . > osv-scanner.sarif.json` (v2+ for reachability)"
         ),
         fail_on_error=True,
     )
+    if outcome.status is not ControlStatus.PASS:
+        return outcome
+    runs, _ = _load_sarif_runs(ctx.repo_root / _OSV_SARIF_RELPATH)
+    scores = _osv_scores(runs or [])
+    high = sorted(ident for ident, score in scores.items() if score is not None and score >= _OSV_BLOCKING_SCORE)
+    unscored = sorted(ident for ident, score in scores.items() if score is None)
+    if high:
+        outcome.status = ControlStatus.FAIL
+        outcome.reason = (
+            f"osv-scanner reported {len(high)} vulnerability ID(s) with a CVSS score of "
+            f"{_OSV_BLOCKING_SCORE} or more: {_named(high)}."
+        )
+        outcome.remediation = (
+            "Upgrade the affected packages. For one you reviewed and accept, ignore it in osv-scanner.toml "
+            "and scan again, or waive SAST-OSV-068 under waivers/."
+        )
+    elif unscored:
+        outcome.status = ControlStatus.MANUAL_REVIEW_REQUIRED
+        outcome.reason = (
+            f"osv-scanner reported {len(unscored)} vulnerability ID(s) without a CVSS score: {_named(unscored)}."
+        )
+        outcome.remediation = (
+            "Check how severe each one is. Then upgrade the package, or ignore the vulnerability in "
+            "osv-scanner.toml and scan again."
+        )
+        outcome.confidence = "medium"
+    elif scores:
+        outcome.reason += f" {len(scores)} vulnerability ID(s), all with a CVSS score below {_OSV_BLOCKING_SCORE}."
+    return outcome
 
 
 def eval_sast_gitleaks_069(ctx: EvalContext) -> EvalOutcome:

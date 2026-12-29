@@ -9,8 +9,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from oss_policy_kit.application.evaluators_common import strip_yaml_comments
-from oss_policy_kit.application.input_limits import bad_input_detail
-from oss_policy_kit.infrastructure.source_text import decode_source
+from oss_policy_kit.application.input_limits import (
+    MAX_CI_CONFIG_BYTES,
+    bad_input_detail,
+    oversize_reason,
+    path_free_error_text,
+)
+from oss_policy_kit.infrastructure.source_text import decode_source_detail
 from oss_policy_kit.infrastructure.yaml_io import load_yaml_file
 
 
@@ -49,6 +54,15 @@ class WorkflowAnalysis:
     #: (workflow path, job id, human-readable detail) — least-privilege gaps (CI-LEAST-009 signal).
     implicit_permission_risks: list[tuple[Path, str, str]] = field(default_factory=list)
     parse_errors: list[tuple[Path, str]] = field(default_factory=list)
+    #: Workflows whose bytes were never read -- refused by the size cap, or unreadable.
+    #:
+    #: Separate from ``parse_errors`` because the two mean different things to a control.
+    #: A parse error means the text WAS read and the YAML did not parse, so a raw-text scan
+    #: still saw the content. This means nothing was seen at all, and a control that says
+    #: "no X detected" after this is stating something it did not check. Kept alongside
+    #: ``parse_errors`` rather than replacing an entry in it, so the operational warning an
+    #: operator already gets is unchanged.
+    unread_paths: list[Path] = field(default_factory=list)
 
 
 _MUTABLE_REF = re.compile(
@@ -58,7 +72,7 @@ _MUTABLE_REF = re.compile(
 
 
 _REUSABLE_WORKFLOW_USES = re.compile(
-    r"^\s*uses:\s*([^\s#]+)",
+    r"^[^\S\n]*uses:\s*([^\s#]+)",
     re.MULTILINE | re.IGNORECASE,
 )
 
@@ -178,6 +192,26 @@ def _contains_pr_event(data: dict[str, Any]) -> bool:
         return any(item in {"pull_request", "pull_request_target"} for item in on_block)
     if isinstance(on_block, dict):
         return "pull_request" in on_block or "pull_request_target" in on_block
+    return False
+
+
+def _declares_merge_group_trigger(data: dict[str, Any]) -> bool:
+    """True when the workflow declares a ``merge_group`` trigger, in any shape GitHub accepts.
+
+    The trigger block is a mapping, a sequence or a bare string, and the merge queue runs the
+    same way in all three. The raw-text detection this backs up matched only
+    ``^\\s*merge_group:\\s*$``, so ``on: [push, merge_group]`` -- an ordinary way to write it --
+    was read as "no merge queue in this repository". That reason is published in the report,
+    and under ``--fail-on fail`` it blocks a release for a repository that is configured.
+    """
+
+    on_block = _on_block(data)
+    if isinstance(on_block, str):
+        return on_block.strip() == "merge_group"
+    if isinstance(on_block, list):
+        return any(isinstance(item, str) and item.strip() == "merge_group" for item in on_block)
+    if isinstance(on_block, dict):
+        return any(isinstance(key, str) and key.strip() == "merge_group" for key in on_block)
     return False
 
 
@@ -379,9 +413,28 @@ def _workflow_body_for_sast_heuristics(raw: str) -> str:
 # SAST/code-scanning detectors. Each entry is (signal_name, ((pattern, use_full_text), ...)).
 # ``use_full_text`` searches the whole raw workflow (``uses:`` refs); otherwise the
 # SAST-heuristic body (CLI invocations). All texts are pre-lowercased, so patterns are
-# lowercase and need no IGNORECASE. ``uses:[^\n#]*`` (not ``uses:\s*[^\n#]*``) avoids the
-# ambiguous adjacent quantifiers that trip ReDoS detection — ``[^\n#]*`` already covers
+# lowercase and need no IGNORECASE. ``uses:[^\n#]`` (not ``uses:\s*[^\n#]``) avoids the
+# ambiguous adjacent quantifiers that trip ReDoS detection — the class already covers
 # leading whitespace.
+#
+# The repetition is BOUNDED, and that is the part that matters. Unbounded, the engine
+# anchors on every ``uses:`` in the text and walks the rest of the line from each one,
+# which is quadratic in the length of a line the audited repository wrote. Measured on one
+# long line of repeated ``uses:`` with the needle absent, CPU time per search:
+#
+#      4000 chars    0.98 ms       8000 chars    4.03 ms   x4.12
+#     16000 chars   28.32 ms      32000 chars  148.44 ms   x5.24
+#     64000 chars  593.75 ms                               x4.00
+#
+# Bounded at 1000 the same input costs 19.53 ms at 64000 chars -- 30x cheaper -- and the
+# curve returns to x2.11, which is linear.
+#
+# The bound is safe in the direction that matters. These patterns detect the PRESENCE of a
+# scanner, so a lost match makes the control report "no SAST tool detected", which is
+# restrictive rather than permissive. And 1000 is far above the format: the longest
+# ``uses:`` tail across the workflows in this repository is 85 characters, and a
+# fully-qualified reusable-workflow reference -- owner, repository, path, 40-character SHA
+# -- reaches roughly 600.
 _SAST_SIGNAL_RULES: tuple[tuple[str, tuple[tuple[re.Pattern[str], bool], ...]], ...] = (
     (
         "codeql",
@@ -394,7 +447,7 @@ _SAST_SIGNAL_RULES: tuple[tuple[str, tuple[tuple[re.Pattern[str], bool], ...]], 
     (
         "semgrep",
         (
-            (re.compile(r"uses:[^\n#]*(returntocorp/semgrep|semgrep/semgrep|semgrep-action)"), True),
+            (re.compile(r"uses:[^\n#]{0,1000}(returntocorp/semgrep|semgrep/semgrep|semgrep-action)"), True),
             (re.compile(r"\bsemgrep\s+(scan|ci)\b"), False),
             (re.compile(r"\bsemgrep\s[^\n]*--config\b"), False),
         ),
@@ -404,28 +457,28 @@ _SAST_SIGNAL_RULES: tuple[tuple[str, tuple[tuple[re.Pattern[str], bool], ...]], 
         (
             (re.compile(r"\bpython\s+-m\s+bandit\b"), False),
             (re.compile(r"\bbandit\s+-r\b"), False),
-            (re.compile(r"uses:[^\n#]*bandit"), True),
+            (re.compile(r"uses:[^\n#]{0,1000}bandit"), True),
         ),
     ),
     ("snyk-code", ((re.compile(r"\bsnyk\s+code\s+test\b"), False), (re.compile(r"snyk-code"), False))),
     (
         "sonar",
         (
-            (re.compile(r"uses:[^\n#]*sonarsource/sonarcloud-github-action"), True),
-            (re.compile(r"uses:[^\n#]*sonarqube"), True),
+            (re.compile(r"uses:[^\n#]{0,1000}sonarsource/sonarcloud-github-action"), True),
+            (re.compile(r"uses:[^\n#]{0,1000}sonarqube"), True),
             (re.compile(r"\bsonar-scanner\b"), False),
         ),
     ),
-    ("brakeman", ((re.compile(r"uses:[^\n#]*brakeman"), True), (re.compile(r"\bbrakeman\s+(\.|--)"), False))),
-    ("horusec", ((re.compile(r"uses:[^\n#]*horusec"), True), (re.compile(r"\bhorusec\s+cli\b"), False))),
+    ("brakeman", ((re.compile(r"uses:[^\n#]{0,1000}brakeman"), True), (re.compile(r"\bbrakeman\s+(\.|--)"), False))),
+    ("horusec", ((re.compile(r"uses:[^\n#]{0,1000}horusec"), True), (re.compile(r"\bhorusec\s+cli\b"), False))),
     ("checkmarx", ((re.compile(r"checkmarx/ast-github-action"), True), (re.compile(r"\bcx\s+scan\b"), False))),
-    ("shiftleft-scan", ((re.compile(r"uses:[^\n#]*shiftleft/scan"), True),)),
-    ("flake8-bugbear", ((re.compile(r"\bflake8-bugbear\b"), False), (re.compile(r"flake8.*bugbear"), False))),
+    ("shiftleft-scan", ((re.compile(r"uses:[^\n#]{0,1000}shiftleft/scan"), True),)),
+    ("flake8-bugbear", ((re.compile(r"\bflake8-bugbear\b"), False), (re.compile(r"flake8.{0,200}bugbear"), False))),
     ("gosec", ((re.compile(r"\bgosec\b"), False),)),
     ("spotbugs", ((re.compile(r"\bspotbugs\b"), False),)),
     ("veracode", ((re.compile(r"\bveracode\b"), False),)),
     ("sonarqube", ((re.compile(r"\bsonarqube\b"), False), (re.compile(r"\bsonarcloud\b"), False))),
-    ("bearer", ((re.compile(r"\bbearer\s+(scan|cli)\b"), False), (re.compile(r"uses:[^\n#]*\bbearer\b"), True))),
+    ("bearer", ((re.compile(r"\bbearer\s+(scan|cli)\b"), False), (re.compile(r"uses:[^\n#]{0,1000}\bbearer\b"), True))),
 )
 
 
@@ -674,7 +727,9 @@ def _analyze_one_composite_action(path: Path, result: WorkflowAnalysis) -> None:
     try:
         data: Any = load_yaml_file(path)
     except Exception as exc:  # noqa: BLE001  # an unreadable action is recorded, never assumed empty
-        result.parse_errors.append((path, str(exc)))
+        # Not ``str(exc)``: for an unreadable action that ends with the resolved path, and
+        # this reason is published in the report (M-002), exactly as for workflows below.
+        result.parse_errors.append((path, path_free_error_text(exc)))
         return
     if not isinstance(data, dict):
         result.parse_errors.append((path, "composite action root must be a mapping"))
@@ -820,7 +875,7 @@ def _scan_workflow_raw(raw: str, path: Path, result: WorkflowAnalysis, signal_ac
     # SEC-DEPREV-011 for a step that existed only in a comment, and GH-PROV-023 for the bare
     # word `slsa`, `provenance` or `attestation` anywhere in the file.
     if (
-        re.search(r"(?m)(^\s*merge_group:\s*$|merge-queue|github\s+merge\s+queue)", raw, re.IGNORECASE)
+        re.search(r"(?m)(^[^\S\n]*merge_group:[^\S\n]*$|merge-queue|github\s+merge\s+queue)", raw, re.IGNORECASE)
         and path not in result.merge_queue_signal_paths
     ):
         result.merge_queue_signal_paths.append(path)
@@ -877,6 +932,10 @@ def _scan_workflow_parsed(data: dict[str, Any], raw: str, path: Path, result: Wo
 
     _classify_top_level_permissions(data, path, result)
     _scan_parsed_uses_for_mutable(data, path, result.mutable_action_refs)
+    # Additive on purpose: the raw pass keeps its match so a workflow that fails to parse is
+    # still read exactly as much as it was before.
+    if _declares_merge_group_trigger(data) and path not in result.merge_queue_signal_paths:
+        result.merge_queue_signal_paths.append(path)
     if _has_dependency_review_step(data):
         result.has_dependency_review = True
     if _has_attestation_step(data):
@@ -900,6 +959,15 @@ def _scan_workflow_parsed(data: dict[str, Any], raw: str, path: Path, result: Wo
 
 def _analyze_one_workflow(path: Path, result: WorkflowAnalysis, signal_acc: set[str]) -> None:
     result.workflow_paths.append(path)
+    # Ahead of everything below, because everything below reads the file: a cap inside
+    # ``load_yaml_file`` would arrive after the raw scan had already read it whole. Refusing
+    # here refuses both halves at once, which is the honest outcome -- a workflow nobody read
+    # establishes neither of them.
+    oversize = oversize_reason(path, MAX_CI_CONFIG_BYTES, label="Workflow")
+    if oversize is not None:
+        result.parse_errors.append((path, oversize))
+        result.unread_paths.append(path)
+        return
     # Comments are blanked once, here, rather than at each scan below. Six controls were
     # moved to the parsed structure in earlier releases; a derived sweep -- add ONE comment
     # to a file and diff every verdict -- then found four more still reading this text:
@@ -915,7 +983,7 @@ def _analyze_one_workflow(path: Path, result: WorkflowAnalysis, signal_acc: set[
     # has to read the same bytes the parser now does. A UTF-16 workflow used to arrive here as
     # mojibake, which defeated the fallback too -- both roads to the finding were closed at once.
     try:
-        raw = strip_yaml_comments(decode_source(path.read_bytes()))
+        read = decode_source_detail(path.read_bytes())
     except OSError as exc:
         # The read sat outside this guard, so an unreadable workflow raised past the parser and
         # out to the CLI's bad-input handler, which ended the whole evaluation with exit 2 and no
@@ -929,12 +997,30 @@ def _analyze_one_workflow(path: Path, result: WorkflowAnalysis, signal_acc: set[
         # ``bad_input_detail`` rather than ``str(exc)``: the latter appends the resolved filename,
         # and this reason is published in the report (M-002).
         result.parse_errors.append((path, bad_input_detail(exc)))
+        result.unread_paths.append(path)
         return
+    if read.wide_unhonoured:
+        # The file's own first bytes announced UTF-16 or UTF-32 and the stride broke, which is
+        # what any wide workflow holding one character outside Latin-1 does. ``read.text`` is
+        # then mojibake: the parser finds no keys in it and the raw scan finds no `uses:`, so
+        # both roads to a finding are closed and every control that concludes from finding
+        # nothing would state an absence about a file nobody read. Measured before this branch
+        # existed, on a `pull_request_target` workflow pinned to `@main` written UTF-16 without
+        # a BOM: CI-DANGER-007 and CI-PIN-008 both answered PASS.
+        #
+        # Routed to ``unread_paths`` rather than scanned anyway, because scanning mojibake finds
+        # the same nothing while telling the controls it looked.
+        result.parse_errors.append((path, "workflow declares a wide encoding this reader could not decode"))
+        result.unread_paths.append(path)
+        return
+    raw = strip_yaml_comments(read.text)
     _scan_workflow_raw(raw, path, result, signal_acc)
     try:
         data: Any = load_yaml_file(path)
     except Exception as exc:  # noqa: BLE001 - surface parse error without crashing engine
-        result.parse_errors.append((path, str(exc)))
+        # The second read of the same file; it can still fail, and then the reason must not
+        # carry the path the first one was careful to keep out.
+        result.parse_errors.append((path, path_free_error_text(exc)))
         _scan_uses_for_mutable(raw, path, result.mutable_action_refs)
         return
     if not isinstance(data, dict):

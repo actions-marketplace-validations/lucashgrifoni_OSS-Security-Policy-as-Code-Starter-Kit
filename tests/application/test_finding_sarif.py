@@ -105,6 +105,49 @@ def test_gitleaks_maps_via_generic_table(tmp_path: Path) -> None:
     assert fs.PER_TOOL_SEVERITY_OVERRIDES == {}
 
 
+@pytest.mark.parametrize(
+    ("score", "severity", "cvss"),
+    [
+        ("9.8", "critical", 9.8),
+        ("9.0", "critical", 9.0),
+        ("8.9", "high", 8.9),
+        ("7.0", "high", 7.0),
+        ("6.9", "medium", 6.9),
+        ("3.1", "medium", 3.1),
+        ("0.0", "medium", 0.0),
+        (None, "medium", None),
+        ("unscored", "medium", None),
+        ("99", "medium", None),
+    ],
+)
+def test_osv_scanner_severity_comes_from_the_score_on_the_rule(
+    score: str | None, severity: str, cvss: float | None, tmp_path: Path
+) -> None:
+    """OSV-Scanner writes every vulnerability as `warning` and puts the CVSS score on the rule."""
+
+    rule = {"id": "CVE-2026-1", "properties": {"security-severity": score}}
+    _write(tmp_path, "osv-scanner.sarif.json", _sarif([_result("CVE-2026-1", level="warning")], rules=[rule]))
+    finding = fs.normalize_sarif_sources(tmp_path)[0][0]
+    assert finding.severity.normalized == severity
+    assert finding.severity.by_source == (("osv-scanner", "warning"),)
+    assert finding.cvss == cvss
+
+
+def test_the_worst_of_the_level_and_the_scores_wins(tmp_path: Path) -> None:
+    rules = [{"id": i, "properties": {"security-severity": "5.0"}} for i in ("CVE-2026-1", "CVE-2026-2")]
+    results = [_result("CVE-2026-1", level="error"), _result("CVE-2026-2", level="note", props={"cvss_score": 9.1})]
+    _write(tmp_path, "osv-scanner.sarif.json", _sarif(results, rules=rules))
+    findings, _ = fs.normalize_sarif_sources(tmp_path)
+    assert [(f.severity.normalized, f.cvss) for f in findings] == [("high", 5.0), ("critical", 9.1)]
+
+
+def test_zizmor_own_severity_is_not_replaced_by_a_score(tmp_path: Path) -> None:
+    rule = {"id": "R1", "properties": {"security-severity": "9.8"}}
+    result = _result("R1", level="warning", props={"security_severity_level": "Low"})
+    _write(tmp_path, "zizmor.sarif.json", _sarif([result], rules=[rule]))
+    assert fs.normalize_sarif_sources(tmp_path)[0][0].severity.normalized == "low"
+
+
 def test_osv_enrichment_and_vulnerability_ids(tmp_path: Path) -> None:
     _write(
         tmp_path,
@@ -166,6 +209,45 @@ def test_missing_and_unreadable_are_honest(tmp_path: Path) -> None:
     assert by_tool["gitleaks"] == "missing"
     assert by_tool["osv-scanner"] == "missing"
     assert {r.kind for r in records} == {"external-sarif"}
+
+
+_RUN = {"tool": {"driver": {"name": "gitleaks"}}}
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"runs": []},
+        {"runs": None},
+        {"$schema": "https://example.test/sarif-schema-2.1.0.json"},
+        {"runs": [_RUN]},
+        {"runs": [1]},
+        {"runs": [{**_RUN, "results": "none"}]},
+        {"runs": [{**_RUN, "results": [1]}]},
+        {"runs": [{**_RUN, "results": []}, _RUN]},
+    ],
+)
+def test_a_drop_without_scan_results_is_not_recorded_as_read(doc: dict[str, Any], tmp_path: Path) -> None:
+    _write(tmp_path, "gitleaks.sarif.json", doc)
+    findings, records = fs.normalize_sarif_sources(tmp_path)
+    assert findings == []
+    assert next(r for r in records if r.tool == "gitleaks").status == "error"
+
+
+@pytest.mark.parametrize("results", [[], None])
+def test_a_clean_scan_is_recorded_as_read(results: list[Any] | None, tmp_path: Path) -> None:
+    """gitleaks 8.0 and 8.2 write `null` for a clean scan; later versions write `[]`."""
+
+    _write(tmp_path, "gitleaks.sarif.json", {"runs": [{**_RUN, "results": results}]})
+    _findings, records = fs.normalize_sarif_sources(tmp_path)
+    assert next(r for r in records if r.tool == "gitleaks").status == "ok"
+
+
+def test_findings_beside_a_run_without_results_are_kept(tmp_path: Path) -> None:
+    _write(tmp_path, "gitleaks.sarif.json", {"runs": [{**_RUN, "results": [_result("R1")]}, _RUN]})
+    findings, records = fs.normalize_sarif_sources(tmp_path)
+    assert [f.rule for f in findings] == ["R1"]
+    assert next(r for r in records if r.tool == "gitleaks").status == "error"
 
 
 def test_oversize_sarif_is_recorded_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

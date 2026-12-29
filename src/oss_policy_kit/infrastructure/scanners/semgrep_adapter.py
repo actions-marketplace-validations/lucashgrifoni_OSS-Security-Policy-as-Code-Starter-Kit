@@ -10,9 +10,8 @@ Design constraints:
   ``shutil.which("semgrep")`` so we never run untrusted strings through
   a shell. ``shell=False`` is enforced by always passing a list.
 - The adapter is **safe by default**: it pins the rule registry to
-  ``--config auto`` (which is what most users expect from "run semgrep")
-  and accepts an explicit override only via a typed parameter, never via
-  free-form CLI input passthrough.
+  :data:`DEFAULT_RULESETS` and accepts an explicit override only via a
+  typed parameter, never via free-form CLI input passthrough.
 - Output schema is versioned (``oss-policy-kit/evidence/sast-semgrep/v1``)
   so downstream evaluators can rely on a stable shape independently of
   Semgrep's own JSON layout, which evolves between versions.
@@ -45,10 +44,19 @@ EVIDENCE_SCHEMA_VERSION = "oss-policy-kit/evidence/sast-semgrep/v1"
 #: Stable evidence filename under ``.oss-policy-kit/evidence/``.
 EVIDENCE_FILENAME = "sast-semgrep.json"
 
-#: Default ruleset. ``auto`` resolves to Semgrep's curated registry pack
-#: for the languages it detects in the target. Users who need stricter
-#: control can pass ``rulesets=("p/owasp-top-ten",)`` or similar.
-DEFAULT_RULESETS: tuple[str, ...] = ("auto",)
+#: Default rulesets. NOT ``auto``: Semgrep refuses that config whenever telemetry is
+#: disabled -- "Cannot create auto config when metrics are off. Please allow metrics or
+#: run with a specific config." -- and this adapter always passes ``--metrics=off``,
+#: because a security tool that phones home by default is not one an adopter can drop
+#: into a pipeline unexamined. The two settings could never hold at once, so the
+#: documented `scan-sast` quick start exited 2 on every run with the real cause buried in
+#: the evidence file's diagnostics.
+#:
+#: ``p/security-audit`` is the pack this repository's own Security CI already runs against
+#: itself with ``--metrics=off``, so it is a default the project vets rather than one
+#: chosen here. Override with ``--ruleset`` for a different pack, a local rules file, or
+#: ``auto`` -- and note that ``auto`` needs metrics enabled on Semgrep's side to resolve.
+DEFAULT_RULESETS: tuple[str, ...] = ("p/security-audit",)
 
 #: Hard upper bound on the wall-clock time we let Semgrep run before we
 #: kill it. Defensive default: avoids an unresponsive scan stalling CI.
@@ -82,6 +90,13 @@ class SemgrepRunOutcome:
         findings: Normalized findings (empty when ``status != "ok"``).
         raw_stderr: Truncated stderr captured for diagnostics. Never
             contains secrets because we never inject them into argv.
+        raw_stdout: Truncated stdout captured for diagnostics when the run
+            failed. Semgrep does not always speak on stderr -- a run that
+            exits 2 having printed ``<ERROR: missing output>`` on stdout
+            leaves stderr empty -- and an evidence file whose only
+            diagnostic field is then blank tells the operator nothing.
+        exit_code: Semgrep's own exit status, or ``None`` when it never ran
+            (binary missing) or was killed by the timeout.
         scanned_at: ISO 8601 UTC timestamp; useful for downstream evidence.
     """
 
@@ -90,13 +105,51 @@ class SemgrepRunOutcome:
     rulesets: list[str]
     findings: list[SemgrepFinding] = field(default_factory=list)
     raw_stderr: str = ""
+    raw_stdout: str = ""
+    exit_code: int | None = None
     scanned_at: str = ""
+
+
+#: Strings Semgrep prints when its Python front end cannot drive ``semgrep-core``, the binary
+#: that does the actual scanning. The run ends before any file is read, so the outcome is not
+#: "no findings" and not a ruleset problem: it is the scanner failing to start.
+#:
+#: Measured on Windows against this repository, with semgrep 1.163.0 and 1.177.0, using a local
+#: rule file and no network, which rules out both the ruleset and the registry. With the
+#: adapter's own ``--quiet`` the whole failure reduces to the first marker on stdout; the rest
+#: appear when Semgrep is run without it, and are matched so the classification does not depend
+#: on which flags this module happens to pass.
+_ENGINE_FAILURE_MARKERS: tuple[str, ...] = (
+    "<ERROR: missing output>",
+    "RPC input error",
+    "RPC subprocess exited",
+    "Failed to obtain target files from semgrep-core",
+    "semgrep-core rule validation failed",
+)
 
 
 def is_available() -> bool:
     """Return whether ``semgrep`` is on PATH."""
 
     return shutil.which("semgrep") is not None
+
+
+def engine_never_started(outcome: SemgrepRunOutcome) -> bool:
+    """Whether *outcome* is Semgrep failing to start rather than Semgrep failing to scan.
+
+    The distinction is the whole point: both reach the operator as exit 2, but one is fixed by
+    correcting a ruleset and the other cannot be fixed on that host at all. The caller uses
+    this to choose which of those two things to say.
+
+    Deliberately narrow. A failure with no diagnostics is *not* claimed as this one, because
+    silence is not evidence, and a confident wrong explanation is worse than the pointer at the
+    evidence file it would replace.
+    """
+
+    if outcome.status != "error":
+        return False
+    blob = f"{outcome.raw_stdout}\n{outcome.raw_stderr}"
+    return any(marker in blob for marker in _ENGINE_FAILURE_MARKERS)
 
 
 def _semgrep_version() -> str | None:
@@ -109,6 +162,8 @@ def _semgrep_version() -> str | None:
         proc = subprocess.run(  # noqa: S603 - argv is a fixed list of strings
             [binary, "--version"],
             capture_output=True,
+            encoding="utf-8",
+            errors="replace",
             text=True,
             timeout=15,
             check=False,
@@ -211,7 +266,8 @@ def run_semgrep(
     Args:
         target: Repository root to scan. Must be an existing directory.
         rulesets: Tuple of ``--config`` arguments passed to Semgrep.
-            Defaults to ``("auto",)``.
+            Defaults to :data:`DEFAULT_RULESETS`, which is ``("p/security-audit",)``
+            and not ``auto``; the constant carries the reason.
         timeout_seconds: Wall-clock timeout for the scan.
 
     Returns:
@@ -245,6 +301,8 @@ def run_semgrep(
         proc = subprocess.run(  # noqa: S603 - argv is a fixed list of strings
             argv,
             capture_output=True,
+            encoding="utf-8",
+            errors="replace",
             text=True,
             timeout=timeout_seconds,
             check=False,
@@ -261,16 +319,25 @@ def run_semgrep(
         )
 
     stderr_excerpt = (proc.stderr or "")[:2000]
+    stdout_excerpt = (proc.stdout or "")[:2000]
     if proc.returncode not in {0, 1}:
         # Semgrep uses exit 1 to report findings (still a valid run). Any
         # other non-zero code means the scanner itself failed (e.g. bad
-        # ruleset). Capture stderr so users have something to grep.
+        # ruleset). Capture stderr AND stdout: the CLI answers this status by
+        # sending the operator to the evidence file, and Semgrep does not
+        # always fail on stderr. On Windows a broken run exits 2 with an empty
+        # stderr and the literal ``<ERROR: missing output>`` on stdout, which
+        # used to leave `raw_stderr_excerpt` blank -- the command pointed at a
+        # file that said nothing, which is the same dead end this module's
+        # ruleset default was chosen to remove.
         return SemgrepRunOutcome(
             status="error",
             version=_semgrep_version(),
             rulesets=list(rulesets),
             scanned_at=_now_iso_utc(),
             raw_stderr=stderr_excerpt,
+            raw_stdout=stdout_excerpt,
+            exit_code=proc.returncode,
         )
 
     findings = _parse_semgrep_findings(proc.stdout)
@@ -281,6 +348,8 @@ def run_semgrep(
             rulesets=list(rulesets),
             scanned_at=_now_iso_utc(),
             raw_stderr="Semgrep JSON output could not be parsed.",
+            raw_stdout=stdout_excerpt,
+            exit_code=proc.returncode,
         )
 
     return SemgrepRunOutcome(
@@ -290,6 +359,7 @@ def run_semgrep(
         findings=findings,
         scanned_at=_now_iso_utc(),
         raw_stderr=stderr_excerpt,
+        exit_code=proc.returncode,
     )
 
 
@@ -331,6 +401,8 @@ def render_evidence_payload(
         "findings": [asdict(f) for f in outcome.findings],
         "diagnostics": {
             "raw_stderr_excerpt": outcome.raw_stderr,
+            "raw_stdout_excerpt": outcome.raw_stdout,
+            "exit_code": outcome.exit_code,
         },
     }
 

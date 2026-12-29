@@ -9,7 +9,9 @@ from typing import Any
 
 from oss_policy_kit.application.input_limits import (
     BAD_INPUT_ERRORS,
+    MAX_EVIDENCE_BYTES,
     bad_input_reason,
+    oversize_reason,
     too_deep_reason,
 )
 from oss_policy_kit.domain.errors import InvalidInputError
@@ -19,7 +21,12 @@ REPORT_CONTRACT = "reports/2.0"
 
 #: Control states that mean the target has earned the control. Losing one to ``FAIL`` is
 #: a regression. ``UNKNOWN`` and ``NOT_APPLICABLE`` are deliberately absent: "could not
-#: determine" is not "failed", and gating on it would break builds on flaky evidence.
+#: determine" is not "earned", and treating ``PASS -> UNKNOWN`` as a failure would break
+#: builds on flaky evidence.
+#:
+#: That reasoning is about one direction only, and it was applied to both. ``UNKNOWN -> FAIL``
+#: is not flaky evidence: it is a control that now definitely fails, and it was reported as no
+#: change at all. See :func:`_classify_status_changes`.
 _POSITIVE_STATES = frozenset({"PASS", "ATTESTED", "SELF_ATTESTED"})
 
 
@@ -44,6 +51,11 @@ class DriftReport:
     after_kit_version: str
     regressions: list[ControlDelta] = field(default_factory=list)
     improvements: list[ControlDelta] = field(default_factory=list)
+    #: Status changes that are neither: ``pass -> waived``, ``not-applicable -> unknown`` and
+    #: so on. They do not move the gate and they are not nothing, and without somewhere to go
+    #: they fell out of every surface while the table printed "no status changes on shared
+    #: controls" -- a sentence that was false.
+    other_changes: list[ControlDelta] = field(default_factory=list)
     new_controls: list[str] = field(default_factory=list)
     removed_controls: list[str] = field(default_factory=list)
     expired_waivers: list[str] = field(default_factory=list)
@@ -200,16 +212,25 @@ def _classify_status_changes(
     bm: dict[str, Any],
     am: dict[str, Any],
     shared: set[str],
-) -> tuple[list[ControlDelta], list[ControlDelta]]:
-    """Split the controls present on both sides into regressions and improvements.
+) -> tuple[list[ControlDelta], list[ControlDelta], list[ControlDelta]]:
+    """Split the controls present on both sides into regressions, improvements and the rest.
 
-    A control whose status changed in neither direction (``pass`` -> ``waived``, say)
-    is deliberately in neither list: it moved, but not across the pass/fail line the
-    drift verdict is about.
+    A regression is any move INTO a failing state. The rule used to be "positive to failing",
+    which left ``UNKNOWN -> FAIL`` classified as neither -- a control that has gone from
+    "could not determine" to "definitely fails", reported as no change. The flakiness argument
+    that keeps UNKNOWN out of the positive states is about ``PASS -> UNKNOWN`` and does not
+    reach its inverse.
+
+    An improvement is a move out of a failing state into an earned one.
+
+    Everything else that moved goes in the third list rather than nowhere. ``pass -> waived``
+    does not belong in the gate, and it does belong in the report: dropping it printed
+    "(no status changes on shared controls)" over a report where controls had changed.
     """
 
     regressions: list[ControlDelta] = []
     improvements: list[ControlDelta] = []
+    other: list[ControlDelta] = []
     for cid in sorted(shared):
         b = bm[cid]
         a = am[cid]
@@ -217,9 +238,8 @@ def _classify_status_changes(
         as_ = _status(a)
         if bs == as_:
             continue
-        is_regression = _is_positive(bs) and _is_negative(as_)
-        if not is_regression and not (_is_negative(bs) and _is_positive(as_)):
-            continue
+        is_regression = _is_negative(as_) and not _is_negative(bs)
+        is_improvement = _is_negative(bs) and _is_positive(as_)
         delta = ControlDelta(
             control_id=cid,
             title=_title(a) or _title(b),
@@ -227,8 +247,13 @@ def _classify_status_changes(
             after_status=as_,
             is_regression=is_regression,
         )
-        (regressions if is_regression else improvements).append(delta)
-    return regressions, improvements
+        if is_regression:
+            regressions.append(delta)
+        elif is_improvement:
+            improvements.append(delta)
+        else:
+            other.append(delta)
+    return regressions, improvements, other
 
 
 def _dropped_waivers(bm: dict[str, Any], am: dict[str, Any], shared: set[str]) -> list[str]:
@@ -292,7 +317,7 @@ def compute_drift(
     removed_controls = sorted(before_ids - after_ids)
 
     shared = before_ids & after_ids
-    regressions, improvements = _classify_status_changes(bm, am, shared)
+    regressions, improvements, other_changes = _classify_status_changes(bm, am, shared)
     expired = _dropped_waivers(bm, am, shared)
 
     return DriftReport(
@@ -302,6 +327,7 @@ def compute_drift(
         after_kit_version=after_kv,
         regressions=regressions,
         improvements=improvements,
+        other_changes=other_changes,
         new_controls=new_controls,
         removed_controls=removed_controls,
         expired_waivers=expired,
@@ -313,6 +339,12 @@ def compute_drift(
         after_target=after_target,
         target_mismatch=target_mismatch,
     )
+
+
+#: Set on a loaded report whose digest could not be checked, holding the reason. Absent
+#: when the digest verified. A caller that shows the report to a person reads this and says
+#: so; nothing downstream should treat its absence as proof of anything but a clean check.
+UNVERIFIED_DIGEST_KEY = "_digest_unverified"
 
 
 def load_report_json(path: Path, *, label: str = "Report") -> dict[str, Any]:
@@ -329,6 +361,16 @@ def load_report_json(path: Path, *, label: str = "Report") -> dict[str, Any]:
     file came from, so ``--before`` and ``--after`` cannot produce byte-identical
     rejections the way they did through v10.0.6.
     """
+
+    # Size before content. The depth guard below runs on a string, so without this the
+    # whole file is already in memory by the time anything checks it, and every other
+    # reader of an operator-supplied document in this kit is bounded. A report is about
+    # 1.3 KB per control measured on the shipped samples, and the largest shipped profile
+    # has 39 controls, so 5 MiB leaves room for a report over a hundred times larger than
+    # any the kit writes.
+    oversize = oversize_reason(path, MAX_EVIDENCE_BYTES, label=label)
+    if oversize is not None:
+        raise InvalidInputError(oversize)
 
     try:
         # ``utf-8-sig`` matches every other reader of an operator-supplied document: it strips a
@@ -353,6 +395,10 @@ def load_report_json(path: Path, *, label: str = "Report") -> dict[str, Any]:
         msg = f"{label} root must be an object: {path}"
         raise ValueError(msg)
 
+    # The digest is checked after the contract and before anything reads a verdict, in
+    # the one function every report consumer already calls. Until this, `results_digest`
+    # was written into every report and read by nothing: a file whose `state` had been
+    # edited from FAIL to PASS produced a clean drift verdict and exit 0.
     contract = raw.get("contract_version")
     if contract != REPORT_CONTRACT:
         seen = contract if isinstance(contract, str) and contract.strip() else "none"
@@ -364,6 +410,22 @@ def load_report_json(path: Path, *, label: str = "Report") -> dict[str, Any]:
         )
         raise InvalidInputError(msg)
 
+    # Imported here rather than at module scope: `reporting` imports `DriftReport` from
+    # this module, so a top-level import would close the cycle. Same reason and same shape
+    # as `config_loader`'s lazy import of `report_json_schema_url`.
+    from oss_policy_kit.application.reporting import verify_results_digest
+
+    verdict, why = verify_results_digest(raw)
+    if verdict == "tampered":
+        raise InvalidInputError(f"{label} '{path.name}': {why}")
+
     raw = dict(raw)
     raw["_path"] = str(path.resolve())
+    if verdict == "unverifiable":
+        # Not a refusal. ADR-045's rule is that not knowing and knowing-it-is-wrong are
+        # different answers, and a report carrying no digest has not been shown to be
+        # wrong. The drift still runs; the key travels with the payload so the CLI can
+        # tell the operator the verdicts it rests on were never checked against anything.
+        # Kept out of this layer's own output on purpose: printing belongs to the caller.
+        raw[UNVERIFIED_DIGEST_KEY] = why
     return raw

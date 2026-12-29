@@ -198,6 +198,23 @@ def _build_json_payload(
     }
 
 
+def _refuse_profile_file_outside_target(profile: str | None, target_path: Path) -> None:
+    """Refuse to record a profile FILE that lies outside the target.
+
+    `evaluate` refuses such a value from the config (the file lives in the repository being
+    scanned, as with output_dir under PATH-01b), so recording it would fail the first run.
+    """
+
+    if profile is None or Path(profile).suffix.lower() not in {".yaml", ".yml"}:
+        return
+    if not Path(profile).expanduser().resolve().is_relative_to(target_path.resolve()):
+        raise InvalidInputError(
+            "--profile names a file outside the target: it is stored in oss-policy-kit.yaml, "
+            "and evaluate only accepts a profile file inside the repository from that file. "
+            "Copy the profile into the repository, or pass --profile to evaluate instead."
+        )
+
+
 @app.command("init", rich_help_panel=CMD_PANEL_DISCOVER)
 def init_cmd(
     target: str = typer.Option(
@@ -304,11 +321,32 @@ def init_cmd(
     """
 
     try:
+        if not output_dir.strip():
+            # `init` takes this one as a string, not a Path, so unlike the other commands it
+            # still has the raw value here and needs no ParamType. It also has the worse
+            # outcome: the empty value is written into `oss-policy-kit.yaml` as
+            # `output_dir: ""`, so every later run inherits "write into the working
+            # directory" from a file the adopter keeps and versions.
+            raise InvalidInputError(
+                "--output-dir was given an empty value. Pass a directory, or omit the flag "
+                "for the default; `--output-dir .` writes into the current directory."
+            )
         fmt = _normalize_format(output_format)
         # In --dry-run we accept a path that does not exist yet so the user
         # can preview the plan before creating the directory (OP-001).
         target_path = _resolve_target(target, allow_missing=dry_run)
         target_pre_existed = Path(target).expanduser().exists()
+        # `evaluate` refuses a config output_dir that lands outside the repository (PATH-01b), so
+        # writing one here would hand the adopter a config that fails on its first run.
+        configured_out = Path(output_dir).expanduser()
+        if not configured_out.is_absolute():
+            configured_out = target_path / configured_out
+        if not configured_out.resolve().is_relative_to(target_path.resolve()):
+            raise InvalidInputError(
+                "--output-dir must be inside the target: it is stored in oss-policy-kit.yaml, "
+                "and evaluate only accepts a directory inside the repository from that file. "
+                "To write reports elsewhere, pass --output-dir to evaluate instead."
+            )
 
         # Interactive prompt path (v5.9.0). Only fires when:
         # - --interactive is set
@@ -335,12 +373,44 @@ def init_cmd(
                 f"\n[cyan]Detected platform:[/cyan] {markup_safe(preview_plan.platform or 'unknown')}"
             )
             stderr_console().print(f"[cyan]Recommended profile:[/cyan] {markup_safe(recommended)}")
-            response = typer.prompt(
-                "Use this profile (press Enter to accept, or type a different profile id)",
-                default=recommended,
-                show_default=True,
-            )
+            # `--interactive` asks for a terminal. Without one -- CI, a Docker RUN line, a
+            # Makefile, any redirect, which is the exact case this flag's own help says it
+            # gates on -- `typer.prompt` aborts, and `str(Abort())` is empty. The shared
+            # handler printed "Unexpected error: " with nothing after it and exited 3, the
+            # code documented as always being a bug in the kit, for something the adopter
+            # fixes by dropping one flag.
+            #
+            # The branch above already gates on `sys.stdin.isatty()`, and that is the right
+            # fast path: with a pipe it is False and the prompt is skipped entirely. This
+            # catches the case where it LIES. Under git-bash on Windows, `isatty()` stays
+            # True through `< /dev/null`, so the branch is entered, the prompt is printed,
+            # and there is nothing to read. Adding a second isatty check was the first
+            # attempt at this fix and it failed for exactly that reason. Whether input is
+            # available is knowable only by asking for it.
+            #
+            # `typer.Abort`, not `click.exceptions.Abort`. Typer vendors its own click, so
+            # those are two different classes and the one imported from the `click` package
+            # never matches -- the second version of this fix caught that one and the run
+            # still exited 3 with the same empty message.
+            try:
+                response = typer.prompt(
+                    "Use this profile (press Enter to accept, or type a different profile id)",
+                    default=recommended,
+                    show_default=True,
+                )
+            except (typer.Abort, EOFError) as exc:
+                stderr_console().print(
+                    "\n[red]Error:[/red] --interactive needs a terminal to read from, and there "
+                    "is no input available here."
+                )
+                stderr_console().print(
+                    f"Re-run without --interactive to take the recommended profile "
+                    f"({markup_safe(recommended)}), or pass --profile to choose one."
+                )
+                raise typer.Exit(code=2) from exc
             chosen_profile = response.strip() or recommended
+
+        _refuse_profile_file_outside_target(chosen_profile, target_path)
 
         plan = build_init_plan(
             target=target_path,

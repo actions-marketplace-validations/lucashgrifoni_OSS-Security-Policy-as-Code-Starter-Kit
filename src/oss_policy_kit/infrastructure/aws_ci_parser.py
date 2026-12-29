@@ -9,6 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from oss_policy_kit.application.evaluators_common import strip_yaml_comments
+from oss_policy_kit.application.input_limits import (
+    MAX_CI_CONFIG_BYTES,
+    bad_input_detail,
+    oversize_reason,
+    path_free_error_text,
+)
+from oss_policy_kit.infrastructure.source_text import decode_source_detail
 from oss_policy_kit.infrastructure.yaml_io import load_yaml_file
 
 _AKIA_PATTERN = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
@@ -222,14 +229,38 @@ def analyze_aws_ci(repo_root: Path) -> AwsCiAnalysis:
     result.codepipeline_paths = _candidate_codepipeline_paths(repo_root)
 
     for path in result.buildspec_paths:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        oversize = oversize_reason(path, MAX_CI_CONFIG_BYTES, label="Buildspec")
+        if oversize is not None:
+            result.parse_errors.append((path, oversize))
+            continue
+        try:
+            read = decode_source_detail(path.read_bytes())
+            if read.wide_unhonoured:
+                # An encoding this reader cannot honour. Decoding it anyway produced mojibake
+                # carrying none of what the scans below look for and -- measured -- no parse
+                # error either, because the mojibake still loaded as YAML. So the file looked
+                # read, the raw secret scan found nothing, and AWS-SECRET-038 lost a real FAIL
+                # to a control default rather than to any withdrawal. Recorded here instead,
+                # where the evaluators already look.
+                result.parse_errors.append((path, "buildspec is in an encoding this reader cannot honour; not scanned"))
+                continue
+            raw = read.text
+        except OSError as exc:
+            # Outside the try below, this line ended the whole run: exit 2, no report, every
+            # control in the profile lost to one file the audited repository made unreadable.
+            # The oversize branch above already answers that question by recording it and
+            # moving on, and an unreadable file is the same kind of answer.
+            result.parse_errors.append((path, bad_input_detail(exc)))
+            continue
         raw_lower = raw.lower()
         _scan_buildspec_raw_non_env(path, raw, raw_lower, result)
         try:
             data = load_yaml_file(path)
             _merge_structured_env_signals(data, path, result)
         except Exception as exc:  # noqa: BLE001
-            result.parse_errors.append((path, str(exc)))
+            # A second read of the file; if it fails, the reason must not carry the resolved
+            # path the first read kept out of the report (M-002).
+            result.parse_errors.append((path, path_free_error_text(exc)))
             _raw_env_fallback(path, raw_lower, result)
 
     for path in result.codepipeline_paths:
@@ -242,13 +273,21 @@ def analyze_aws_ci(repo_root: Path) -> AwsCiAnalysis:
 def _scan_codepipeline_export(path: Path, result: AwsCiAnalysis) -> None:
     """Validate one committed CodePipeline export and record valid-export / IAM-role signals."""
 
+    # The JSON branch below reads the file without going through ``load_yaml_file``, so it
+    # would be the one shape of CI config left uncapped. Every later read of this export --
+    # the minimal-stub check and the document load -- runs only past this point.
+    oversize = oversize_reason(path, MAX_CI_CONFIG_BYTES, label="CodePipeline export")
+    if oversize is not None:
+        result.parse_errors.append((path, oversize))
+        return
     try:
         if path.suffix.lower() == ".json":
             json.loads(path.read_text(encoding="utf-8", errors="replace"))
         else:
             load_yaml_file(path)
     except Exception as exc:  # noqa: BLE001 - record parse failure and skip this export
-        result.parse_errors.append((path, str(exc)))
+        # Published in the report; an unreadable export's `str(exc)` ends with its path (M-002).
+        result.parse_errors.append((path, path_free_error_text(exc)))
         return
     ok, _msg = committed_codepipeline_export_is_minimal(path)
     if not ok:

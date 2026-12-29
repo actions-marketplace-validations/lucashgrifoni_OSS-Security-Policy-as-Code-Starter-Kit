@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from oss_policy_kit.application.input_limits import MAX_CI_CONFIG_BYTES, oversize_reason
+
 # --- Which evidence filenames the kit itself writes and reads ----------------
 #
 # The invariant this section exists to hold: every filename `scaffold-evidence`
@@ -25,6 +27,17 @@ from typing import Any
 _EVIDENCE_SCHEMA_PACKAGE = "oss_policy_kit.data.schema"
 _EVIDENCE_SCHEMA_PREFIX = "evidence-"
 _EVIDENCE_SCHEMA_SUFFIX = ".schema.json"
+
+
+#: The note `recommend-profile` emits when nothing in the clone points at a platform and the
+#: GitHub baseline is therefore the fallback. Named rather than inlined because `init` has to
+#: recognise it: with `--platform gitlab` the chosen profile is `gitlab-level-1`, and printing
+#: "defaulting to a conservative GitHub baseline profile" underneath told the reader their gate
+#: was running a profile it was not. Matching a re-typed copy of the sentence would have gone
+#: stale the first time the wording changed.
+FEW_SIGNALS_FALLBACK_NOTE = (
+    "Few strong platform signals were detected; defaulting to a conservative GitHub baseline profile."
+)
 
 
 def schema_backed_evidence_filenames() -> frozenset[str]:
@@ -381,6 +394,10 @@ def _append_pyproject_tooling_notes(pyproject: Path, notes: list[str]) -> None:
     """
 
     try:
+        # Capped: the audited repository writes this file, so before the ceiling it also
+        # decided how long reading it took.
+        if oversize_reason(pyproject, MAX_CI_CONFIG_BYTES, label="pyproject.toml") is not None:
+            return
         body = pyproject.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return
@@ -1069,20 +1086,22 @@ def _multi_platform_notes(order: list[str]) -> list[str]:
 
     if len(order) <= 1:
         return []
-    primary = order[0]
-    pretty = {
-        "github": "GitHub Actions",
-        "gitlab": "GitLab CI",
-        "azure": "Azure Pipelines",
-        "aws": "AWS CodeBuild",
-    }.get(primary, primary)
-    tail = ", ".join(
-        {"github": "GitHub", "gitlab": "GitLab", "azure": "Azure", "aws": "AWS"}.get(p, p) for p in order[1:]
-    )
+    # Every platform, not "primary plus the rest". The note used to crown `order[0]` as the
+    # primary ranked platform, which reads as a measurement and often is not one: `_platform_order`
+    # counts a platform's CI files as a boolean, so nine workflows and one pipeline carry the same
+    # weight and the winner is `sorted()` falling back to the name, where `azure` beats `github`.
+    #
+    # It also claimed the suggestions below were ordered by platform strength. They are not.
+    # `_merge_platform_suggestions` sorts on each suggestion's own priority and uses the platform
+    # rank only to break ties, so the first suggestion is regularly not the first platform -- which
+    # is what a reader saw, directly under a sentence saying otherwise.
+    names = {"github": "GitHub Actions", "gitlab": "GitLab CI", "azure": "Azure Pipelines", "aws": "AWS CodeBuild"}
+    detected = ", ".join(names.get(p, p) for p in order)
     return [
         (
-            f"Multiple CI platforms detected in this clone (primary ranked: {pretty}; also: {tail}). "
-            "Profile suggestions prioritize the strongest platform signals first."
+            f"Multiple CI platforms detected in this clone: {detected}. "
+            "The suggestions above are ordered by how well each profile fits the signals found, "
+            "so the first one is not necessarily for the first platform listed."
         ),
         (
             "Pass --platform github | gitlab | azure | aws (on `init`) or --profile <id> (on `evaluate`) "
@@ -1149,7 +1168,7 @@ def _no_platform_fallback(
             }
         )
     else:
-        notes.append("Few strong platform signals were detected; defaulting to a conservative GitHub baseline profile.")
+        notes.append(FEW_SIGNALS_FALLBACK_NOTE)
         suggestions.append(
             {
                 "profile_id": "github-level-1",

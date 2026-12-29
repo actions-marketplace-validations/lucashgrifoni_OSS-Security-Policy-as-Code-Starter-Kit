@@ -20,6 +20,7 @@ a valid profile to run against.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from oss_policy_kit.application.loader import (
     resolve_profile_file,
 )
 from oss_policy_kit.application.profile_hints import (
+    FEW_SIGNALS_FALLBACK_NOTE,
     STACK_LABEL_BY_SIGNAL_ID,
     ProfileRecommendation,
     build_profile_recommendation,
@@ -78,6 +80,17 @@ WAIVERS_FILENAME = "waivers.yaml"
 #: their pipeline file location is project-specific.
 GITHUB_WORKFLOW_FILENAME = "oss-policy-check.yml"
 
+#: A ``--profile`` value ``init`` is willing to write into the workflow's ``run:`` block.
+#:
+#: Every one of the bundled profile ids is lowercase letters, digits and hyphens. An external
+#: profile is a filesystem path, which is none of those things: it can hold a space, a drive
+#: letter, a backslash or a quote, and interpolating one would produce a ``run:`` line that
+#: refers to a file the runner does not have. When the selected profile fails this test the
+#: workflow keeps the template's own profile and a note says so, because a workflow that runs
+#: the wrong profile and a workflow that cannot run at all are both worse than one the adopter
+#: was told to adjust.
+WORKFLOW_SAFE_PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
 
 @dataclass(slots=True)
 class InitPlan:
@@ -109,6 +122,11 @@ class InitPlan:
             under ``.github/workflows/``.
         workflow_filename: Name of the workflow file to write (only used
             when ``write_workflow`` is ``True``).
+        workflow_profile: The profile id to write into the scaffolded
+            workflow's ``evaluate`` call, so the pipeline enforces the gate
+            this run recorded in the config. ``None`` when the selected
+            profile is an external path, which cannot resolve on a runner;
+            the template then keeps its own profile and ``notes`` says so.
         force: Whether existing files should be overwritten.
         dry_run: When ``True`` the writer only reports what *would* happen.
         notes: Human-facing notes propagated from the recommendation
@@ -130,6 +148,7 @@ class InitPlan:
     scaffold_evidence: bool = False
     write_workflow: bool = False
     workflow_filename: str = GITHUB_WORKFLOW_FILENAME
+    workflow_profile: str | None = None
     force: bool = False
     dry_run: bool = False
     notes: list[str] = field(default_factory=list)
@@ -268,6 +287,48 @@ def _detect_primary_stack_from_signals(signals: list[dict[str, str]]) -> str | N
     return None
 
 
+def _carry_recommendation_notes(
+    notes: list[str],
+    *,
+    profile: str,
+    profile_source: str,
+    platform: str,
+) -> list[str]:
+    """Forward the recommender's notes, minus any that `init`'s own choice made untrue.
+
+    `build_profile_recommendation` runs for its signals even when the profile is settled by
+    `--platform` or `--profile`, and it emits its fallback note whenever the clone shows no
+    platform. `init` used to print that note verbatim: `init --platform gitlab` wrote
+    `profile: gitlab-level-1` into the config and then told the reader, three lines below the
+    correct `Profile: gitlab-level-1`, that it was "defaulting to a conservative GitHub
+    baseline profile". Same for azure and aws -- three of the four supported platforms, on the
+    first command a new adopter runs.
+
+    The note stays whenever it is still true, which is exactly when the profile did come from
+    the recommendation (`recommended`) or from the GitHub fallback (`fallback`). Otherwise it
+    is replaced by what actually happened.
+    """
+
+    if profile_source in {"recommended", "fallback"}:
+        return list(notes)
+
+    carried = [note for note in notes if note != FEW_SIGNALS_FALLBACK_NOTE]
+    if len(carried) == len(notes):
+        return carried
+
+    if profile_source == "platform_default":
+        carried.append(
+            f"Few strong platform signals were detected in the clone; the profile is {profile}, "
+            f"the default for --platform {platform}, not a detected one.",
+        )
+    else:
+        carried.append(
+            f"Few strong platform signals were detected in the clone; the profile is {profile} "
+            "because --profile named it.",
+        )
+    return carried
+
+
 def build_init_plan(
     *,
     target: Path,
@@ -335,13 +396,34 @@ def build_init_plan(
     # silently downgrade ``with_workflow`` for non-GitHub targets and
     # surface a note so the user understands why nothing was written.
     will_write_workflow = with_workflow and detected_platform == "github"
-    extra_notes: list[str] = list(recommendation.notes)
+    extra_notes: list[str] = _carry_recommendation_notes(
+        recommendation.notes,
+        profile=profile,
+        profile_source=profile_source,
+        platform=detected_platform,
+    )
     if with_workflow and detected_platform != "github":
         extra_notes.append(
             "Workflow templates are only generated for GitHub targets in this version; "
             "skipped --with-workflow because the detected platform is "
             f"{detected_platform}.",
         )
+
+    # The scaffolded workflow enforces the gate this same run just recorded in the config.
+    # It used to carry the template's hardcoded `--profile github-level-1 --fail-on fail`
+    # whatever the adopter chose, and an explicit evaluate flag beats the config file, so the
+    # pipeline overrode the config rather than merely disagreeing with it.
+    workflow_profile: str | None = None
+    if will_write_workflow:
+        if WORKFLOW_SAFE_PROFILE_RE.match(profile):
+            workflow_profile = profile
+        else:
+            extra_notes.append(
+                "The scaffolded workflow kept the template's own profile: "
+                f"{profile!r} is a path rather than a bundled profile id, and a path from this "
+                "machine would not resolve on a runner. Point the workflow at a profile "
+                "committed to the repository before relying on it.",
+            )
 
     # Evidence templates exist for github/gitlab/azure/aws. Mirror the workflow handling:
     # downgrade --with-evidence only for an unknown platform and surface a note, instead of
@@ -372,6 +454,7 @@ def build_init_plan(
         scaffold_evidence=will_scaffold_evidence,
         write_workflow=will_write_workflow,
         workflow_filename=GITHUB_WORKFLOW_FILENAME,
+        workflow_profile=workflow_profile,
         force=force,
         dry_run=dry_run,
         notes=extra_notes,

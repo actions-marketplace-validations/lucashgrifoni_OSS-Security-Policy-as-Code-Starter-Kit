@@ -17,8 +17,10 @@ the six kit evidence JSONs (`sast-semgrep`, `iac-terraform`, `iac-cfn`, `iac-pul
 (`zizmor`, `poutine`, `osv-scanner`, `gitleaks` under `.oss-policy-kit/evidence/sast/`) — and:
 
 1. **Normalizes** every finding into one schema (rule, message, location, severity)
-   using the versioned `x-severity-map/v1`. Every source tool's *original* severity is
+   using the versioned `x-severity-map/v2`. Every source tool's *original* severity is
    preserved verbatim in `severity.by_source`; the kit never rewrites what a tool said.
+   In SARIF, the severity is the worse of the result's level and its CVSS score, when the
+   scanner gives one. OSV-Scanner needs this: it writes every vulnerability as `warning`.
 2. **Correlates** findings that are the same issue via the deterministic **`opk-fk/v1`**
    key, scoped to one of four axes (`vuln` / `iac` / `k8s` / `code`). The strategy is
    **conservative under-merge**: cross-axis findings never merge, a missing location is
@@ -92,29 +94,53 @@ Contract `oss-policy-kit/findings/1.0` — strict schema at
 `src/oss_policy_kit/data/schema/findings/1.0.json`). Adding any field means a
 `findings/1.1`. Key semantics:
 
-- `id` — `opk-fk/v1:<16 hex>`, the sha256 of the canonical correlation key. The full
-  pre-hash key is retained in `correlation.key` for audit.
+- `id` — `opk-fk/v1:<16 hex>`, the sha256 of the canonical correlation key, computed before
+  the artifact is written.
+- **`correlation.key` is redacted on the same rule as `location.file`**, on the `code`, `k8s`
+  and `iac` key shapes that carry a file. An absolute path loses its directories; a
+  repository-relative one is left alone.
+
+  This page used to say the opposite, and the reason it gave was that the key is what merges
+  two findings, so redacting it would merge findings that are not the same finding. That
+  conflated two objects. Correlation groups on the canonical key **in memory** and `id` is the
+  sha256 of that same in-memory string, both settled before serialization; only the printed
+  copy is redacted, so no finding merges differently and no `id` changes. Measured on two
+  results whose absolute paths differ only in their directory: two findings and two ids either
+  way, with the printed keys identical under redaction and distinct without it.
+
+  What it does cost: under the privacy default, the sha256 of the key you can see no longer
+  reproduces `id`. Pass `--include-absolute-path` to get the key verbatim when you need to
+  make that check. And as with `location.file`, two different files can now print the same
+  key — the `id` beside it is what tells them apart.
+  (`tests/application/test_the_findings_artifact_drops_the_host_layout.py` holds all of this.)
 - **`id` is UNRELATED to the per-control `finding_id` in reports/2.0** (that one is a
   `{control_id}@{profile}` synthetic). The two artifacts imply no linkage.
 - `location.file` — one spelling per file, so an id does not depend on the machine that
   scanned: separators are folded to `/`, and a leading `./`, a doubled `//`, and `/./`
   segments are dropped. A `..` segment is **kept** (resolving it would be a claim about
   the filesystem), a value carrying a URI scheme is left exactly as written, and a
-  leading `//` survives as a UNC host.
+  leading `//` survives as a UNC host. By default the artifact then shows only the file
+  name of an absolute path or a `file:` URI; `--include-absolute-path` shows it whole.
 - `component` — the package the advisory is about, read verbatim from whichever of
   `properties.purl`, `properties.package` / `packageName`, or a SARIF
   `logicalLocations` entry of kind `package` the source provides, in that order. `null`
   when the source names none; never inferred from the file path. It participates in the
   `vuln` key, so a purl carrying a version keeps two versions of one package apart.
 - `severity.normalized` ∈ `critical|high|medium|low|info|unknown`; the per-source
-  originals ride along.
+  originals ride along. A CVSS score of 9.0 or more is `critical`, 7.0 `high`, 4.0 `medium`
+  and 0.1 `low`. It can raise what the SARIF level says and never lowers it. zizmor's own
+  severity is used as it is.
 - `kev: null` means *no source exposed a KEV signal* — never fabricated as `false`.
 - `reachability` is a schema slot no composed scanner populates today (`null`); it is
   documented as promissory, not a capability claim.
 - `kev`/`epss` counts and values are **source-derived signals** — never compliance,
   certification, or coverage claims.
 - `sources_read` records every source honestly (`ok`, `missing`, `unreadable`,
-  `oversize`, or the scanner's own reported status). A missing source never fails the run.
+  `oversize`, `error`, or the scanner's own reported status). A missing source never fails
+  the run. `error` means the file does not say what the scan found (no SARIF `runs`, a run
+  without `results`, or kit evidence without `findings`) or came from another scanner; any
+  findings in it are still kept. A clean OSV-Scanner 2.1.0 report is recorded this way,
+  because that version leaves `results` out.
 
 ## SARIF export
 

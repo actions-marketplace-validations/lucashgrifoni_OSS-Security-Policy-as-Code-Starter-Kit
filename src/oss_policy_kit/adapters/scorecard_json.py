@@ -95,6 +95,13 @@ def _coerce_date(value: Any) -> str | None:
 def load_scorecard_json(path: Path) -> ScorecardBundle:
     """Load Scorecard JSON (common CLI export shapes)."""
 
+    # Same ceiling and the same call the YAML loader below already makes. Only the JSON
+    # path was missing it, so the depth guard underneath ran on a document that had
+    # already been read into memory in full.
+    reason = oversize_reason(path, MAX_EVIDENCE_BYTES, label="Scorecard JSON")
+    if reason is not None:
+        raise LoadError(reason)
+
     try:
         text = path.read_text(encoding="utf-8")
         # Depth is checked before parsing, not left to RecursionError: the C JSON scanner
@@ -107,8 +114,9 @@ def load_scorecard_json(path: Path) -> ScorecardBundle:
         data = json.loads(text)
     except UnicodeDecodeError as exc:
         # UTF-16/non-UTF-8 input: surface a clean LoadError (-> exit 2) instead of an exit-3
-        # crash.
-        raise LoadError(f"Scorecard JSON {path.name} could not be decoded as UTF-8: {exc}") from exc
+        # crash, in the kit's words. `{exc}` printed the codec's own ("'utf-8' codec can't
+        # decode byte 0x80 in position 0"), which names nothing an adopter can act on.
+        raise LoadError(bad_input_reason(exc, label="Scorecard JSON", name=path.name)) from exc
     except json.JSONDecodeError:
         # Ordinary malformed JSON keeps propagating to the evaluate-path handler
         # (cli/common.py), which renders the friendly "could not be parsed
@@ -151,7 +159,9 @@ def _load_scorecard_yaml(path: Path) -> Any:
     if reason is not None:
         raise LoadError(reason)
     try:
-        return load_yaml_file(path)
+        # The evidence ceiling, not the CI-config default: this file is an attestation the
+        # operator supplied, and the check above already admitted it at that size.
+        return load_yaml_file(path, max_bytes=MAX_EVIDENCE_BYTES)
     except BAD_INPUT_ERRORS as exc:
         raise LoadError(bad_input_reason(exc, label="Scorecard YAML", name=path.name)) from exc
 

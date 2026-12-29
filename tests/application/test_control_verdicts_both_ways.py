@@ -270,7 +270,7 @@ def test_a_dockerfile_the_reader_found_no_base_image_in_asks_for_review(tmp_path
     outcome = supply_chain.eval_cont_distroless_001(_ctx(tmp_path))
 
     assert outcome.status is ControlStatus.MANUAL_REVIEW_REQUIRED
-    assert "no FROM line parsed" in outcome.reason
+    assert "no FROM instruction was read" in outcome.reason
 
 
 @pytest.mark.parametrize("base", ["gcr.io/distroless/static", "cgr.dev/chainguard/static", "scratch"])
@@ -304,19 +304,42 @@ def test_an_apt_layer_that_leaves_its_lists_behind_is_reported(tmp_path: Path) -
 def test_a_dockerfile_the_scanner_cannot_open_reads_as_empty_rather_than_crashing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Best-effort, and it resolves downwards: an unreadable file contributes no apt evidence."""
+    """Best-effort, and it resolves to "I could not tell" -- never to "there is nothing here".
+
+    This test used to assert ``NOT_APPLICABLE`` and its docstring called that resolving
+    downwards. It is not downwards. "No apt-get install lines detected in any Dockerfile" is a
+    positive claim about the repository, made about a file nobody opened, and `--fail-on
+    degraded` does not count `not-applicable` -- so the refused read turned a red gate green.
+    Measured: a Dockerfile running `apt-get install -y curl` behind a PermissionError moved
+    CONT-RUNTIME-005 and CONT-RUNTIME-006 from FAIL to not-applicable.
+
+    What the test is really for -- the reader survives a refusal instead of crashing -- is
+    unchanged and still asserted by reaching a verdict at all.
+    """
 
     _write(tmp_path, "Dockerfile", "FROM debian:12\nRUN apt-get install -y curl\n")
-    original = Path.read_text
+    original_text = Path.read_text
+    original_bytes = Path.read_bytes
 
-    def _refuse(self: Path, *args: object, **kwargs: object) -> str:
+    # Both readers are refused, not just the one the evaluator happens to call today. These
+    # readers moved from `read_text` to `read_bytes` when the UTF-16 false PASS was fixed, and
+    # a test that intercepts only one of them stops testing anything the moment that choice
+    # changes -- silently, because refusing nothing lets the file read fine and the assertion
+    # then measures the ordinary path.
+    def _refuse_text(self: Path, *args: object, **kwargs: object) -> str:
         if self.name == "Dockerfile":
             raise PermissionError("Access is denied")
-        return original(self, *args, **kwargs)  # type: ignore[arg-type]
+        return original_text(self, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(Path, "read_text", _refuse)
+    def _refuse_bytes(self: Path, *args: object, **kwargs: object) -> bytes:
+        if self.name == "Dockerfile":
+            raise PermissionError("Access is denied")
+        return original_bytes(self, *args, **kwargs)  # type: ignore[arg-type]
 
-    assert containers.eval_cont_runtime_005(_ctx(tmp_path)).status is ControlStatus.NOT_APPLICABLE
+    monkeypatch.setattr(Path, "read_text", _refuse_text)
+    monkeypatch.setattr(Path, "read_bytes", _refuse_bytes)
+
+    assert containers.eval_cont_runtime_005(_ctx(tmp_path)).status is ControlStatus.MANUAL_REVIEW_REQUIRED
 
 
 # --------------------------------------------------------------------------- #

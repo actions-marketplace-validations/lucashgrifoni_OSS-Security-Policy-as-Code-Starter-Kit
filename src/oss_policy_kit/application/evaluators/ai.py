@@ -52,9 +52,11 @@ from oss_policy_kit.application.evaluators._shared import (
     _read_lower,
     _scan_readme_for_heading,
     _update_config_names,
+    capped_repo_text,
     contextlib,
     json,
 )
+from oss_policy_kit.application.evaluators_common import capped_evidence_text, oversized_evidence_outcome
 
 
 def eval_llm_218a_po_001(ctx: EvalContext) -> EvalOutcome:
@@ -121,8 +123,11 @@ def eval_llm_218a_ps_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="medium",
         )
+    oversized = oversized_evidence_outcome(evidence, label="LLM release-integrity evidence")
+    if oversized is not None:
+        return oversized
     with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = json.loads(evidence.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(evidence) or "null")
         # Truthiness credited `model_sha: "x"` and `model_version: "TBD"`. The digest has to have
         # the shape of one and the version has to name a version.
         if (
@@ -261,6 +266,11 @@ def eval_llm_218a_rv_001(ctx: EvalContext) -> EvalOutcome:
                 evidence_sources=[str(p.resolve())],
                 confidence="low",
             )
+    # After the walk, so a config that was read keeps the first word.
+    for p in candidates:
+        oversized = oversized_evidence_outcome(p, label="Dependency-update config")
+        if oversized is not None:
+            return oversized
     return EvalOutcome(
         status=ControlStatus.MANUAL_REVIEW_REQUIRED,
         reason="Dependency-update config does not explicitly reference an LLM SDK.",
@@ -306,7 +316,7 @@ def _file_has_output_filter(p: Path, repo_root: Path) -> bool:
     if not p.is_file() or any(skip in parts for skip in (".git", ".venv", "node_modules", "__pycache__")):
         return False
     with contextlib.suppress(OSError):
-        text = p.read_text(encoding="utf-8", errors="replace")
+        text = capped_repo_text(p)
         # `# TODO: add guardrails` used to satisfy an EU AI Act conformance claim, on a line whose
         # whole content is that the filter is missing. The hint has to sit on a line that does not
         # say it is pending -- read wherever it appears, so a docstring describing real behaviour
@@ -357,7 +367,7 @@ def eval_llm_ai_act_003(ctx: EvalContext) -> EvalOutcome:
     """LLM-AI-ACT-003: Risk management documentation present (Annex IV §5)."""
     for rel in _RISK_MGMT_PATHS:
         p = ctx.repo_root / rel
-        if p.is_file():
+        if _has_content(p):
             return EvalOutcome(
                 status=ControlStatus.PASS,
                 reason=f"Risk-management documentation found at {rel} (Annex IV §5).",
@@ -781,8 +791,11 @@ def eval_mcp_tool_hash_001(ctx: EvalContext) -> EvalOutcome:
         return _mcp_na("tool-description hash")
     evidence = ctx.repo_root / ".oss-policy-kit" / "evidence" / "mcp-tool-descriptions.json"
     if evidence.is_file():
+        oversized = oversized_evidence_outcome(evidence, label="MCP tool-description evidence")
+        if oversized is not None:
+            return oversized
         with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-            data = json.loads(evidence.read_text(encoding="utf-8-sig"))
+            data = json.loads(capped_evidence_text(evidence) or "null")
             text = json.dumps(data).lower() if data is not None else ""
             if "sha256" in text or "hash" in text:
                 return EvalOutcome(
@@ -937,7 +950,10 @@ def eval_agent_asi_goal_001(ctx: EvalContext) -> EvalOutcome:
         ctx.repo_root / "system_prompt.txt",
         ctx.repo_root / "SYSTEM_PROMPT.md",
     ]
-    present = [p for p in prompt_locations if p.exists()]
+    # A version-controlled prompt file with nothing in it is not a version-controlled goal
+    # definition, and neither is a `prompts/` holding one empty file -- which is what
+    # `mkdir prompts && touch prompts/system.md` produced before this guard.
+    present = [p for p in prompt_locations if _has_content(p) or _holds_a_non_empty_file(p)]
     if present:
         return EvalOutcome(
             status=ControlStatus.PASS,

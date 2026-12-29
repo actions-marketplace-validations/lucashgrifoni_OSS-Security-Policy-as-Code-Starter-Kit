@@ -19,6 +19,7 @@ pattern.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -35,6 +36,7 @@ from oss_policy_kit.application.init_planner import (
     WAIVERS_FILENAME,
     InitPlan,
 )
+from oss_policy_kit.application.input_limits import MAX_CONFIG_BYTES, oversize_reason
 from oss_policy_kit.domain.errors import InvalidInputError
 from oss_policy_kit.domain.models import utc_now
 
@@ -48,6 +50,27 @@ _WORKFLOW_SOURCE_BY_DEST: dict[str, str] = {
     "oss-policy-check-with-waivers.yml": "github-oss-policy-check-with-waivers.yml",
     "oss-policy-check-level-2.yml": "github-oss-policy-check-level-2.yml",
 }
+
+#: One argument of a template's ``evaluate`` invocation, alone on its line.
+#:
+#: Anchored to the start of the line after its indentation, which is what keeps the rewrite off
+#: the prose. Line 3 of every template reads "Customize --profile and --fail-on to match your
+#: desired strictness"; a free-floating pattern would rewrite that sentence into nonsense. The
+#: trailing continuation is captured and restored so the shell block keeps working.
+_WORKFLOW_ARG_RE = re.compile(
+    r"^(?P<indent>[ \t]+)(?P<name>--profile|--fail-on|--output-dir)[ \t]+(?P<value>\S+)(?P<tail>[ \t]*\\?)$",
+    re.MULTILINE,
+)
+
+
+#: The `path:` of the artifact-upload step, anchored on the value the template's own
+#: `--output-dir` already carries. Both are rewritten from that one source, so they cannot
+#: drift: a job that writes one directory and uploads another fails silently, with exit 0
+#: and an empty artifact. Built per call rather than fixed, because the anchor is the old
+#: value and a bare `path:` pattern would match unrelated steps.
+def _artifact_path_re(current: str) -> re.Pattern[str]:
+    stem = re.escape(current.rstrip("/").removeprefix("./"))
+    return re.compile(rf"^(?P<indent>[ \t]+)path:[ \t]+\.?/?{stem}/?[ \t]*$", re.MULTILINE)
 
 
 @dataclass(slots=True)
@@ -157,17 +180,25 @@ def _render_config_yaml(plan: InitPlan) -> str:
 def _render_waivers_stub() -> str:
     """Return a minimal ``waivers.yaml`` stub compatible with the parser."""
 
+    # The stub used to say that waived findings "stop tripping --fail-on", with no word about
+    # how. They do only in a run handed this file with --waivers, and the workflow `init`
+    # writes next to it does not pass one, so an adopter who filled this in saw CI fail on
+    # the very control they had waived. The example named GH-PIN-007, which is not in the
+    # catalog; uncommented, it waived nothing and produced a warning instead.
     return (
         "# oss-policy-kit waivers\n"
         "# Each entry must have: control_id, owner, justification, expires_at (YYYY-MM-DD).\n"
-        "# Waived findings remain visible in reports but stop tripping --fail-on.\n"
+        "# An entry applies only to a run given this file: evaluate --waivers waivers.yaml.\n"
+        "# The workflow `init --with-workflow` writes does not pass that flag; add it to the\n"
+        "# evaluate step for these waivers to apply in CI.\n"
+        "# A waived finding stays visible in the report but stops tripping --fail-on.\n"
         "# Remove or update entries before the expires_at date.\n"
         "\n"
         "waivers: []\n"
         "\n"
         "# Example (uncomment and adjust):\n"
         "# waivers:\n"
-        "#   - control_id: GH-PIN-007\n"
+        "#   - control_id: CI-PIN-008\n"
         "#     owner: appsec-team\n"
         "#     justification: Pinned-by-tag is acceptable for internal-only repository.\n"
         "#     expires_at: 2026-12-31\n"
@@ -190,13 +221,129 @@ def _resolve_workflow_template(dest_filename: str) -> tuple[str, str]:
     except (ModuleNotFoundError, FileNotFoundError):
         pass
 
+    # This fallback resolves against the working directory, so when the packaged
+    # templates are missing it reads `templates/workflows/` out of whatever repository
+    # `init` was run in. That file is not ours, so it gets the same bound as any other
+    # document this package did not write.
     repo_local = _WORKFLOW_TEMPLATE_REPO_PATH / source
     if repo_local.is_file():
+        too_big = oversize_reason(repo_local, MAX_CONFIG_BYTES, label="Workflow template")
+        if too_big is not None:
+            raise InvalidInputError(too_big)
         return source, repo_local.read_text(encoding="utf-8")
 
     raise InvalidInputError(
         f"Workflow template not found: {source}. Expected under packaged data or {_WORKFLOW_TEMPLATE_REPO_PATH}/.",
     )
+
+
+#: The header line that tells a reader to copy the template somewhere. Two of the three
+#: bundled templates carry one, and the waivers template folds a second instruction into the
+#: same sentence, so the remainder is captured rather than discarded with it.
+_WORKFLOW_COPY_INSTRUCTION_RE = re.compile(r"^# Copy (?:this file )?to \S+(?P<tail>.*)$")
+
+#: What follows the destination path differs per template: " in your repository." on one,
+#: " and ensure waivers/waivers.yaml is committed." on the other. Only the second half of an
+#: `and` clause survives `init`, so it is matched separately rather than folded into the line
+#: pattern above. A single combined regex matched the waivers template and silently left the
+#: main one untouched, which is the defect this whole change is about.
+_WORKFLOW_COPY_REMAINDER_RE = re.compile(r"\band\s+(?P<rest>.+?)\.?\s*$")
+
+
+def _drop_copy_instruction(body: str) -> str:
+    """Remove the "copy this somewhere" header from a workflow ``init`` is about to write.
+
+    The instruction is correct for someone reading the template in `templates/workflows/` on
+    GitHub, which `docs/adoption-guide.md` tells adopters to do. It is wrong in the file
+    `init --with-workflow` just created, because that file is already at the destination the
+    sentence names: the adopter is told to copy it to where it is.
+
+    The templates on disk keep the line. Only the generated copy loses it, which is the same
+    split the profile and fail-on substitution already uses.
+
+    The waivers template writes "Copy to <path> and ensure waivers/waivers.yaml is committed",
+    where the second half still applies after `init` has run. That remainder is kept as its
+    own line instead of being dropped with the clause around it.
+    """
+
+    kept: list[str] = []
+    for line in body.splitlines(keepends=True):
+        match = _WORKFLOW_COPY_INSTRUCTION_RE.match(line)
+        if match is None:
+            kept.append(line)
+            continue
+        remainder = _WORKFLOW_COPY_REMAINDER_RE.search(match.group("tail"))
+        if remainder is not None:
+            # Keep the half that still applies, as its own comment line.
+            rest = remainder.group("rest")
+            ending = line[len(line.rstrip("\r\n")) :]
+            kept.append(f"# {rest[0].upper()}{rest[1:]}.{ending}")
+        # Otherwise the whole line goes, newline included, so no blank gap is left behind.
+    return "".join(kept)
+
+
+def _apply_workflow_settings(body: str, *, profile: str | None, fail_on: str, output_dir: str) -> str:
+    """Put the plan's gate settings into the template's ``evaluate`` invocation.
+
+    The templates ship with working defaults because ``docs/adoption-guide.md`` tells adopters
+    to copy one by hand, so each has to run exactly as it sits on disk. That is why this
+    rewrites the body on the way out rather than turning the files into placeholders.
+
+    ``profile`` is ``None`` when the selected profile is an external path, which would not
+    resolve on a runner; the template keeps its own and the planner has already recorded a note.
+
+    A template that exposes none of these arguments on its own line is a packaging fault
+    rather than bad input, and it fails here rather than silently writing an un-substituted
+    gate.
+
+    ``output_dir`` reaches two places, and they have to move together. The `--output-dir`
+    argument decides where the run writes; the `path:` of the upload step decides what gets
+    published. Rewriting only the first leaves a job that writes one directory and uploads
+    another, which fails as an empty artifact and an exit code of 0. The upload `name:` is
+    deliberately left alone: it is a label rather than a path, and a nested value such as
+    `out/reports` would make it invalid, because an artifact name cannot contain a slash.
+    """
+
+    replacements = {"--fail-on": fail_on, "--output-dir": output_dir}
+    if profile is not None:
+        replacements["--profile"] = profile
+
+    seen: set[str] = set()
+    previous_output_dir: str | None = None
+
+    def _swap(match: re.Match[str]) -> str:
+        nonlocal previous_output_dir
+        name = match.group("name")
+        seen.add(name)
+        if name == "--output-dir":
+            previous_output_dir = match.group("value")
+        value = replacements.get(name, match.group("value"))
+        return f"{match.group('indent')}{name} {value}{match.group('tail')}"
+
+    rewritten = _WORKFLOW_ARG_RE.sub(_swap, body)
+
+    missing = sorted({"--profile", "--fail-on", "--output-dir"} - seen)
+    if missing:
+        raise InvalidInputError(
+            f"Workflow template does not expose {' and '.join(missing)} on its own line, "
+            "so init cannot make it enforce the configured gate.",
+        )
+
+    assert previous_output_dir is not None  # guaranteed by the `missing` check above
+    published = 0
+
+    def _swap_path(match: re.Match[str]) -> str:
+        nonlocal published
+        published += 1
+        return f"{match.group('indent')}path: {output_dir.rstrip('/')}/"
+
+    rewritten = _artifact_path_re(previous_output_dir).sub(_swap_path, rewritten)
+    if published != 1:
+        raise InvalidInputError(
+            f"Workflow template publishes {published} paths matching its own --output-dir "
+            f"({previous_output_dir}); init cannot keep the run and the upload in step.",
+        )
+    return rewritten
 
 
 def _reported_path(path: Path, root: Path) -> Path:
@@ -223,6 +370,14 @@ def _record_dry_run_action(path: Path, root: Path, force: bool, outcome: InitOut
         outcome.overwritten.append(reported)
     else:
         outcome.skipped.append(reported)
+
+
+def _record_scaffold(scaffold: ScaffoldEvidenceResult, root: Path, outcome: InitOutcome) -> None:
+    """Sort the evidence files into the outcome, relative to *root*, for a run or a preview."""
+
+    outcome.created.extend(_reported_path(p, root) for p in scaffold.created)
+    outcome.skipped.extend(_reported_path(p, root) for p in scaffold.skipped)
+    outcome.overwritten.extend(_reported_path(p, root) for p in scaffold.overwritten)
 
 
 def _write_text_idempotent(
@@ -257,7 +412,6 @@ def execute_init_plan(plan: InitPlan) -> InitOutcome:
 
     config_path = plan.target / CONFIG_FILENAME
     waivers_path = plan.target / WAIVERS_FILENAME
-    evidence_dir = plan.target / ".oss-policy-kit" / "evidence"
     workflow_path = plan.target / ".github" / "workflows" / plan.workflow_filename
 
     if plan.dry_run:
@@ -265,8 +419,12 @@ def execute_init_plan(plan: InitPlan) -> InitOutcome:
             _record_dry_run_action(config_path, plan.target, plan.force, outcome)
         if plan.write_waivers:
             _record_dry_run_action(waivers_path, plan.target, plan.force, outcome)
-        if plan.scaffold_evidence:
-            outcome.created.append(_reported_path(evidence_dir, plan.target))
+        if plan.scaffold_evidence and plan.platform in EVIDENCE_PLATFORMS:
+            _record_scaffold(
+                scaffold_evidence_files(plan.target, plan.platform, force=plan.force, dry_run=True),
+                plan.target,
+                outcome,
+            )
         if plan.write_workflow:
             _record_dry_run_action(workflow_path, plan.target, plan.force, outcome)
         outcome.next_steps = _build_next_steps(plan)
@@ -280,7 +438,13 @@ def execute_init_plan(plan: InitPlan) -> InitOutcome:
     # named. Resolving first makes `init` all-or-nothing for that failure.
     workflow_body: str | None = None
     if plan.write_workflow:
-        _, workflow_body = _resolve_workflow_template(plan.workflow_filename)
+        _, template_body = _resolve_workflow_template(plan.workflow_filename)
+        workflow_body = _apply_workflow_settings(
+            _drop_copy_instruction(template_body),
+            profile=plan.workflow_profile,
+            output_dir=str(plan.output_dir),
+            fail_on=plan.fail_on,
+        )
 
     if plan.write_config:
         _write_text_idempotent(
@@ -306,9 +470,7 @@ def execute_init_plan(plan: InitPlan) -> InitOutcome:
         # are relativized here rather than there so ``scaffold-evidence``'s own output
         # contract is untouched by this change.
         outcome.evidence_outcome = scaffold
-        outcome.created.extend(_reported_path(p, plan.target) for p in scaffold.created)
-        outcome.skipped.extend(_reported_path(p, plan.target) for p in scaffold.skipped)
-        outcome.overwritten.extend(_reported_path(p, plan.target) for p in scaffold.overwritten)
+        _record_scaffold(scaffold, plan.target, outcome)
 
     if plan.write_workflow:
         assert workflow_body is not None  # resolved above, before any write
@@ -341,11 +503,16 @@ def _build_next_steps(plan: InitPlan) -> list[str]:
     if plan.write_workflow and plan.platform == "github":
         steps.append(
             f"Commit .github/workflows/{GITHUB_WORKFLOW_FILENAME} to enable continuous "
-            "baseline checks on pull requests.",
+            f"baseline checks on pull requests; it runs "
+            f"{plan.workflow_profile or "the template's own profile"} with --fail-on {plan.fail_on}.",
         )
     if plan.write_waivers:
+        applies = "They apply only to a run given --waivers waivers.yaml"
+        if plan.write_workflow and plan.platform == "github":
+            applies += f"; add that flag to the evaluate step in .github/workflows/{GITHUB_WORKFLOW_FILENAME}"
         steps.append(
-            "Add real entries to waivers.yaml (owner, justification, expires_at) only when remediation is deferred.",
+            "Add real entries to waivers.yaml (owner, justification, expires_at) only when remediation is deferred. "
+            f"{applies}.",
         )
     if plan.platform == "unknown":
         steps.append(

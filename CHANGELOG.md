@@ -6,6 +6,419 @@ This changelog follows the same public-facing format used by the GitHub release 
 
 ---
 
+## [10.0.49](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.48...v10.0.49) (2026-12-28)
+
+
+### Fixes
+
+* **evidence:** use the CVSS score and hide file URIs in correlate-findings ([#519](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/519)) ([dbd47ee](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/dbd47eedac2b527fe5897bda4419632408002171))
+
+## [10.0.48](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.47...v10.0.48) (2026-12-28)
+
+
+### Fixes
+
+* **evidence:** stop correlate-findings from reading a report without results as clean ([#517](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/517)) ([d1efd12](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d1efd12e2d166f5cc5c0767272d85374343d3ed3))
+
+
+### Notes
+
+* **deps:** bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#515](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/515)) ([005c9d1](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/005c9d10801c99a955855d3791f8d9a4cf278b29))
+* **deps:** bump googleapis/release-please-action from 5.0.3 to 5.0.4 ([#514](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/514)) ([9d6dff2](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9d6dff2b7055ca40f38bb180c86370ec0fc25808))
+* **deps:** bump snyk from 1.1309.1 to 1.1310.0 in /tools/snyk-cli ([#512](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/512)) ([16139ef](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/16139eff7079d6e8090e8d205ca8832fd22f422f))
+* **deps:** bump step-security/harden-runner from 2.24.0 to 2.24.1 ([#513](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/513)) ([f693091](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/f69309132d388a40bb90691ab9ea7d21a0feecfb))
+
+## [10.0.47](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.46...v10.0.47) (2026-12-23)
+
+
+### Fixes
+
+* **evidence:** fail on OSV-Scanner vulnerabilities scored 7.0 or more ([#509](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/509)) ([41c0dd3](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/41c0dd36719fcd1cfe49c8530e0cd3cbc73e4057))
+
+## [10.0.46](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.45...v10.0.46) (2026-12-23)
+
+
+### Fixes
+
+* **evidence:** ask for review when a scanner SARIF holds no scan results ([#507](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/507)) ([417d5e1](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/417d5e1f01e68c85706757fa49ff74ac1707964b))
+* **evidence:** ask for review when the gitleaks file holds no scan results ([#506](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/506)) ([4937ba7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/4937ba72b2936302042c070a75ec9013215aa315))
+* **evidence:** read SARIF up to the documented 20 MiB in three controls ([#505](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/505)) ([973d63c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/973d63cf2fc06ef66cb83136c7fa00f325438f9c))
+* **evidence:** say an evidence file is too large instead of broken or missing ([#504](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/504)) ([e725738](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/e7257385e808e62e947504d98e3dd2594ee8d64b))
+
+
+### Notes
+
+* **deps:** bump docutils from 0.23 to 0.23.2 in /.github/requirements ([#500](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/500)) ([70c3b5d](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/70c3b5d35960563abaf27e639904c9508eceb363))
+* **deps:** bump semgrep from 1.187.0 to 1.190.0 in /.github/requirements ([#503](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/503)) ([c05c34e](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/c05c34e475fa27d26d90ecc647e8b038b1574453))
+* **security:** record the wcmatch CVE-2026-141598 dismissal in the Semgrep lock note ([#502](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/502)) ([d16e156](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d16e15666863d5484ffbfba576fdcfb203727f3c))
+
+## [10.0.45](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.44...v10.0.45) (2026-12-21)
+
+
+### Fixes
+
+* **container:** refresh pinned python:3.15-slim-bookworm digest ([#496](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/496)) ([3384353](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3384353c2362b9e550fc97237e971d0be1fce506))
+
+
+### Notes
+
+* **deps-dev:** bump ruff from 0.17.7 to 0.17.8 ([#489](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/489)) ([47038c7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/47038c77c18e2998939e4c00edd6c436a4a29c5e))
+* **deps:** bump googleapis/release-please-action from 5.0.2 to 5.0.3 ([#494](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/494)) ([01e59da](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/01e59da0bc375e456cd8b840e1ed24d9df168d3e))
+* **deps:** bump python-hcl2 in /.github/requirements ([#492](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/492)) ([b54862a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b54862a0eeab2f6cf81c6c24bae860a3e9731f24))
+* **deps:** bump pyyaml from 6.0.4 to 6.0.5 in /.github/requirements ([#490](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/490)) ([160ced6](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/160ced6b710ddbe8182db6abcd627cb1d632dd4f))
+* **deps:** bump the codeql-action group with 4 updates ([#493](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/493)) ([c0a3306](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/c0a330635d20b781850197f435c18a4a7a954d55))
+* **deps:** bump typer from 0.29.3 to 0.29.5 in /.github/requirements ([#491](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/491)) ([977a12c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/977a12c2cba666c07a8d80d99199ba98d4223cf7))
+
+## [10.0.44](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.43...v10.0.44) (2026-12-16)
+
+
+### Fixes
+
+* **evidence:** report oversized branch-protection evidence as too large; fix three guide steps ([#485](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/485)) ([cdaf67d](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/cdaf67d7474c220f39ada8917c7eb3cf88a4ff5f))
+
+## [10.0.43](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.42...v10.0.43) (2026-12-15)
+
+
+### Fixes
+
+* **container:** pin the rebuilt base image that carries the glibc, zlib and libzstd fixes ([#482](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/482)) ([af8e220](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/af8e2208d37355c8c5ffba0dc6a6281da2c62a9c)), closes [#481](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/481)
+
+## [10.0.42](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.41...v10.0.42) (2026-12-14)
+
+
+### Notes
+
+* **deps-dev:** bump ruff from 0.17.6 to 0.17.7 ([#475](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/475)) ([53dc420](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/53dc420198a10a44f00051b7fa744d545d68e53e))
+* **deps:** bump appsec-rules-pack from 1.1.1 to 1.3.0 ([#479](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/479)) ([41da4c7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/41da4c73a0f2aebbddfee45bb812393c40350d7e))
+* **deps:** bump googleapis/release-please-action from 5.0.0 to 5.0.2 ([#477](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/477)) ([9eb6ce6](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9eb6ce6432d20cc811c503daa35170dcde7043c0))
+* **deps:** bump the codeql-action group with 4 updates ([#476](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/476)) ([f4ea4d8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/f4ea4d866514ba43785769fa6467042905bc2cca))
+
+## [10.0.41](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.40...v10.0.41) (2026-12-11)
+
+
+### Notes
+
+* **deps:** bump semgrep in /.github/requirements ([#471](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/471)) ([d892bc3](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d892bc316c757fedd90a64a8fbb391a3b9a3fdf3))
+* **deps:** bump snyk from 1.1309.0 to 1.1309.1 in /tools/snyk-cli ([#470](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/470)) ([787d55f](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/787d55fb17a0e47414793485d3a30ae9ae0761a9))
+
+## [10.0.40](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.39...v10.0.40) (2026-12-11)
+
+
+### Fixes
+
+* **yaml:** refuse long YAML base-60 numbers and record the Snyk exceptions ([#468](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/468)) ([59a7f0f](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/59a7f0f727f2edbc4d8dd5b2de8c5c717252de91))
+
+
+### Notes
+
+* **appsec-review:** pin AppSec Rules Pack 1.1.1 and baseline 0.10.0 ([#466](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/466)) ([4066a99](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/4066a992efef29851a9af650d03f3add23240b1b))
+* **deps:** bump Checkmarx/kics-github-action from 2.2.1 to 2.2.3 ([#465](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/465)) ([7532c06](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/7532c06c63ef6d11f300f4924cdc4f40883d37a2))
+* **deps:** bump step-security/harden-runner from 2.23.0 to 2.24.0 ([#464](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/464)) ([e9ea384](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/e9ea384bc4faca2fa854dceee2dac714929020a5))
+* **deps:** keep Dependabot to the hashed locks and apply the pending boto3, botocore and httpx bumps ([#469](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/469)) ([3e0c403](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3e0c403628b3c0c0a058304aadde7b8aedc7ecb6))
+
+## [10.0.39](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.38...v10.0.39) (2026-11-30)
+
+
+### Fixes
+
+* **cli:** create a missing --output folder in export-evidence, export-policy and emit-insights ([#458](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/458)) ([71aa633](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/71aa633e89ce75e34fcc46c03f9adfe73951ec5d))
+
+## [10.0.38](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.37...v10.0.38) (2026-11-30)
+
+
+### Notes
+
+* refresh typer, boto3, zizmor, codeql-action and scorecard-action ([#455](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/455)) ([057f091](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/057f091228b17ff2b5e81ab0baad151b2312991d))
+
+## [10.0.37](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.36...v10.0.37) (2026-11-24)
+
+
+### Fixes
+
+* **cli:** support typer 0.29 and drop the &lt;0.29 ceiling ([#444](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/444)) ([3b1c1bf](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3b1c1bfd5817e5c75a8a70ab23aadc029092fa4f))
+
+
+### Notes
+
+* bump pyyaml to 6.0.4 and typer to 0.29.2 in the hashed locks, regenerated with uv ([#449](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/449)) ([9bfe070](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9bfe070f00e2616ba8d71e17cbdf656efe25c832))
+* **deps:** bump snyk from 1.1306.3 to 1.1309.0 in /tools/snyk-cli ([#446](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/446)) ([8d37583](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/8d37583fd692d7ac1b223245c850e26770444572))
+* **snyk:** move the Snyk CLI lockfile out of .github so Dependabot can update it ([#443](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/443)) ([67eb2c9](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/67eb2c95587f9b2bf43f02e7a5b2c0ebe7975309))
+
+## [10.0.36](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.35...v10.0.36) (2026-11-24)
+
+
+### Notes
+
+* bump pip to 26.3, zizmor to 1.32.0 and python-hcl2 to 8.2.0, locks regenerated with uv ([#441](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/441)) ([3898bb5](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3898bb5a485cedb8665e870f66ed3c00142855c0))
+* **deps:** bump harden-runner, docker/login, kics, dependency-review and pypi-publish actions ([#440](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/440)) ([94ed96b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/94ed96be0b309d7c04ab0edc84bee6bba9b6cd94))
+* install the Snyk CLI from a hash-pinned lockfile and drop the CodeQL JS leg ([#437](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/437)) ([2ea5312](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2ea531222cd015b9afd4bfc91baab8e1573feee6))
+
+## [10.0.35](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.34...v10.0.35) (2026-11-24)
+
+
+### Fixes
+
+* **deps:** refresh hashed locks for certifi, filelock and msgpack advisories and cap typer below 0.29 ([#422](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/422)) ([f5ca865](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/f5ca86574d4b41984fe58689d8738666ae0d2c69))
+
+
+### Notes
+
+* add source-linked OpenWiki repository guide ([#394](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/394)) ([8008e8a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/8008e8ab0060ab411a1627e1c69c6dcd8fa9f8f6))
+* **deps-dev:** bump ruff from 0.17.0 to 0.17.6 ([#421](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/421)) ([9edc33b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9edc33b3fef11b4432bbcdcac100dc39c338f471))
+* **deps:** bump actions/create-github-app-token from 3.2.0 to 3.4.0 ([#405](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/405)) ([9e88567](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9e88567654fba110410e350658445fee7d071a95))
+* **deps:** bump harden-runner to 2.22.2 and docker/login-action to 4.7.0 ([#424](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/424)) ([db4de5a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/db4de5ac0d7ea2c588959b6d459f1fd23201cd66))
+* **deps:** bump ossf/scorecard-action from 2.4.4 to 2.6.0 ([#404](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/404)) ([ce719a3](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/ce719a3f4c7f4ef1fd0c51740b02109b29bff60d))
+* **deps:** bump the codeql-action group across 1 directory with 4 updates ([#403](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/403)) ([4fa3eae](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/4fa3eaea595bb20c74cc2e7f6c342404ab722b18))
+* **deps:** pin scorecard-action to v2.5.0 while the v2.6.0 image cannot be pulled ([#425](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/425)) ([5d243f3](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/5d243f366eb61f5dfaee93b9b457248c7f16c5a5))
+* **docker:** move the base image to python 3.15-slim-bookworm ([#423](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/423)) ([259c827](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/259c827cc64c72c1e8f52f72a5036df29b6a833a))
+* keep OpenWiki update baseline reachable ([#396](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/396)) ([263130c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/263130c4ea1f07497192af79093dc04e74d57774))
+* refresh OpenWiki page provenance from master ([#397](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/397)) ([c050a76](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/c050a76cbff99ffd9d59547b58e1adea3cf29c4a))
+
+## [10.0.34](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.33...v10.0.34) (2026-10-14)
+
+
+### Notes
+
+* bump typer, boto3, botocore, semgrep and ruff, locks regenerated with uv ([#391](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/391)) ([444a570](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/444a57056c2d46a1d9115eb58375202d678daa9c))
+* **deps:** bump codeql-action, download-artifact, upload-artifact and harden-runner ([#389](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/389)) ([d90bc9b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d90bc9b35bf0e1dee5bcc5d36874910189c695f0))
+
+## [10.0.33](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.32...v10.0.33) (2026-10-07)
+
+
+### Fixes
+
+* **config:** a profile in a scanned repository's config must stay inside it ([#374](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/374)) ([a9c94b0](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/a9c94b0b5724f2e913bbec05943f73a103ed0aa4))
+
+
+### Notes
+
+* check the review record against AppSec Rules Pack 0.7.0 ([#372](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/372)) ([b5bb8a7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b5bb8a7ace4acd31a4fbf05d660b7623dade713a))
+* check the review record against AppSec Rules Pack 0.9.0 ([#378](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/378)) ([2cb4e00](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2cb4e00d7acc439a4ed1d113fb4b1d752da88f54))
+* **gitpage:** override @parcel/watcher to 2.6.0 to drop braces (GHSA-vfj7-8cjw-p6xm) ([#375](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/375)) ([9d9be75](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9d9be75bc1db9925d8b3b6631f8a8f19dcbcf8ce))
+
+## [10.0.32](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.31...v10.0.32) (2026-10-06)
+
+
+### Fixes
+
+* **config:** an output_dir in a scanned repository's config must stay inside it ([#368](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/368)) ([de0b860](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/de0b86027a3ba27cc79188e928782c61015bfa59))
+
+
+### Notes
+
+* **deps-dev:** bump ruff from 0.16.9 to 0.16.10 ([#358](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/358)) ([5726c5c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/5726c5c49a7c69723483bf9c60a4ccdef7991e95))
+* **deps-dev:** bump source-map-js from 1.2.1 to 1.2.2 in /gitpage ([#363](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/363)) ([c6aad06](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/c6aad06b54db98f2d908a3d491e92da6c3514886))
+* **deps:** bump cyclonedx-bom from 7.4.0 to 7.5.0 in the build-tools lock ([#369](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/369)) ([ab098e5](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/ab098e56919ff5b7b9eba44dbe9d6f2089cc0e31))
+* open an issue when a rebuilt base image tag would clear findings ([#370](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/370)) ([731e459](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/731e459840fdaf98832c92b0a6fae6812857648d))
+
+## [10.0.31](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.30...v10.0.31) (2026-10-06)
+
+
+### Fixes
+
+* **container:** pin the rebuilt base image that carries the perl-base and libpcre2 fixes ([#365](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/365)) ([d89371c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d89371cf63888ca5e02a78cb41c32f8ee98076ee))
+
+## [10.0.30](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.29...v10.0.30) (2026-10-06)
+
+
+### Fixes
+
+* keep text from the scanned repository out of helm flags, workflow commands, and the job summary ([0363345](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/03633454f4b11b50f17dd67a5daa8b417b8e575b))
+
+
+### Notes
+
+* check the AppSec review record against a verified baseline release ([#361](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/361)) ([6378e88](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/6378e881568874fc7e44d6a88a2d82a1f8807dd8))
+
+## [10.0.29](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.28...v10.0.29) (2026-10-02)
+
+
+### Notes
+
+* every documented bootstrap names its platform, and a guard runs them all ([#355](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/355)) ([6b50aa0](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/6b50aa0d876f6d80c8f4516dea6fa3beeee2f8b4))
+
+## [10.0.28](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.27...v10.0.28) (2026-10-02)
+
+
+### Fixes
+
+* **container:** pin the rebuilt base image that carries the openssl fixes ([#350](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/350)) ([3843db5](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3843db5cb41ff823830b758ca491c1201085fc5b))
+
+
+### Notes
+
+* align the action pin, waivers, SECURITY.md and version stamps with 10.0.27 ([#341](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/341)) ([2990ea7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2990ea7f6bef2667e37c6481c93b9863f777f1bf))
+* clear the red Security CI/CD run and the PyJWT and urllib3 advisories ([#349](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/349)) ([6af3f7c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/6af3f7ccd476e75feb8ea1a05074afd07f9d69a0))
+* **deps-dev:** bump ruff from 0.16.8 to 0.16.9 ([#343](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/343)) ([95adb8b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/95adb8bcf53bcabd12bb397dc2d915f515fe4905))
+* **deps:** bump the codeql-action group with 4 updates ([#347](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/347)) ([affd594](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/affd5947cac1ac0a225ad9a42ac127892e964cd7))
+* refresh the sample reports even when release-please reports no change ([#353](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/353)) ([b2a10eb](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b2a10eb1793694a686128e91c8baf7c18bdd1049))
+
+## [10.0.27](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.26...v10.0.27) (2026-09-24)
+
+
+### Fixes
+
+* **action:** a tripped gate left the outputs and the job summary empty ([#338](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/338)) ([78955bc](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/78955bc41876d312cd96cce81ed6fa95cba1f8f5))
+* **init:** the waivers stub promised what only --waivers delivers ([#337](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/337)) ([71fe68e](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/71fe68e9cda180683547950462212c5aa7127c64))
+* **privacy:** an unreadable file put its absolute path into the report ([#336](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/336)) ([8ba8dc3](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/8ba8dc36b4e9259f055cb8bc39f26f3ae1b44d4a))
+
+## [10.0.26](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.25...v10.0.26) (2026-09-24)
+
+
+### Fixes
+
+* **cli:** two error messages printed Python's words, not the kit's ([#333](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/333)) ([1f2f76a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/1f2f76a6eb3d1e9834580d3b2462bfe14ebec544))
+* **reporting:** brackets inside a label let a link past the escaper ([#335](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/335)) ([42d650d](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/42d650d2c1ad8ef5857af34cc555ea8eb6553c4c))
+
+
+### Notes
+
+* verify the image by digest, against its own release identity ([#332](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/332)) ([94559df](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/94559dfd6372e9f0d62e81bcd19d777b20b8e289))
+
+## [10.0.25](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.24...v10.0.25) (2026-09-23)
+
+
+### Fixes
+
+* **cicd:** an unreadable workflow ended the run under nine profiles ([#326](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/326)) ([a0c83df](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/a0c83dfc09e9427122c638c26520249c37b8db7d))
+* **ci:** eleven expansions the shell would have run as code ([#281](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/281)) ([6a897ad](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/6a897ad370253bf37483f7e4dc0943f1af3250a7))
+* **ci:** the CHANGELOG guard crashed on the tag it was waiting for ([#280](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/280)) ([ffb3b8d](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/ffb3b8df58a7e027714c98a24ba883c12d2557bb))
+* **ci:** the self-check and the landing page still taught the old invocation ([#302](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/302)) ([48e5bee](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/48e5beeaceab7fdc6957fe1763bf8459150df765))
+* **cli:** a write refused for its length was reported as a missing directory ([#307](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/307)) ([299ce10](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/299ce10d96cd97494a52c9112b9194d0fb599baa))
+* **cli:** an empty --output-dir wrote the reports into the working directory ([#292](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/292)) ([f8d58d2](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/f8d58d2f3c44215a4529cf35a5e27471e345026d))
+* **cli:** six handlers printed the whole OSError, absolute path included ([#308](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/308)) ([d7d936d](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d7d936db89ddeebcbd656cf6eca8b63ed3331484))
+* **cli:** two more write failures could not name a refused length ([#323](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/323)) ([bbceed8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/bbceed83c6114744fa00991942bf068c7e556916))
+* **controls:** four controls stated an absence they had not established ([#288](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/288)) ([410b6a5](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/410b6a55bd13ca5cf52ceb243c1e71b1ebd6206e))
+* **deps:** the declared python-hcl2 floor was never run, and it does not work ([#301](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/301)) ([b82ea6e](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b82ea6e22cccdad520b13ccda456f722fcb45c2f))
+* **docs:** six pages that describe a product the code stopped being ([#274](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/274)) ([8c2eafa](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/8c2eafa5c8f1a4d5f54ecb60c50c6130d1bb753e))
+* **docs:** the invocation the docs recommend imports the repository being scanned ([#300](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/300)) ([235f09f](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/235f09f82c1cbbc65e8dea8268a7ddb642a014d6))
+* **docs:** the rebuild promise named the backend and not the platform ([#320](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/320)) ([9caca03](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9caca033a96b9153e595e8e809c602dfac70068d))
+* **evaluators:** the scope clause named a file the evidence did not ([#304](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/304)) ([921e883](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/921e883ae32bcebe168282da96fbaac9491d41b0))
+* **governance:** the waiver remediation named files the control never reads ([#329](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/329)) ([9c974f7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9c974f70fc304ebdc5abd47067d9c9091a2b77bf))
+* **init:** the dry run named the evidence directory, not the files it replaces ([#324](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/324)) ([b95aa31](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b95aa3144f6c9b5b41b2752a61b581e78fbf8bac))
+* **init:** the scaffolded workflow ignored the output directory you chose ([#293](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/293)) ([d4336f7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d4336f7ac22184478f7020caec52790c1848850b))
+* **init:** the workflow it just wrote said to copy it where it already was ([#284](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/284)) ([06089f9](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/06089f9eb957239f5844b8e32e4308db41efe8b4))
+* **input:** three operator-supplied documents were read whole before any check ([#303](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/303)) ([5bbfaea](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/5bbfaeabe48116480e7b53fb1e7f7f09f92bb9e8))
+* **loader:** three kit documents were read whole before their size was checked ([#309](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/309)) ([fab6731](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/fab6731157373c0d21db309c2bd2c70587036e51))
+* **packaging:** the sdist shipped eight test files and none of them could run ([#290](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/290)) ([27bb7df](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/27bb7df08fcb23d2586513981637ebbf5fae811c))
+* **profiles:** four shipped profiles began with a byte-order mark ([#291](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/291)) ([c90e40e](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/c90e40e4f2531c7a4e92f338e57848c58032ed67))
+* **release:** a smoke step could disappear without the summary saying so ([#298](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/298)) ([7ce77e4](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/7ce77e4c142941b368d3d0bf2ca42618d65c8459))
+* **release:** the consumer smoke checked exit codes and little else ([#296](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/296)) ([e0456bc](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/e0456bc2987e9a5e978ac7da84cb9898602a2db1))
+* **release:** the consumer smoke could exercise the working tree, not the wheel ([#294](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/294)) ([4601624](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/46016240528f763c8caa268593a3558b7204258c))
+* **release:** the SBOM reported six CVEs that belong to its own scaffolding ([#282](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/282)) ([0f7bfca](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/0f7bfcaa1ab95106a39294ea13637797c6129b22))
+* **release:** the smoke that proves the wheel left the cwd on sys.path ([#305](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/305)) ([e48711a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/e48711ae17c85b32a292365f160e5fc7b8ce8028))
+* **reporting:** an unpaired backtick reopened the markup escape ([#330](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/330)) ([6668dd8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/6668dd838d197447815e57874d2c44af99eed0e7))
+* **reporting:** raw HTML crossed the Markdown escaper ([#322](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/322)) ([6e961aa](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/6e961aac8a5377509484ffb1fe569d2017423758))
+* **reports:** a directory name closed the code span the report opened around it ([#287](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/287)) ([8556d75](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/8556d754adc8fcdc467a467ee185610ccfc906ab))
+* **reports:** a scanned repository could put a beacon in the report ([#295](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/295)) ([d838760](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d83876005951a0a1dc1a102ce95fbde545e927e3))
+* **reports:** nothing ever read the digest the report carries ([#297](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/297)) ([d56cdde](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d56cddeebe0f17de70b55586dbcd9597175401df))
+
+
+### Notes
+
+* **action:** the pinning comment described a tag that does not exist ([#325](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/325)) ([6079968](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/6079968ddc9afb576b395d25ff7b7e440f0ebf54))
+* **ci:** the canary inherited a rationale whose premise is false there ([#279](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/279)) ([81b941a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/81b941a6d7377773e966b948e817e709585021a1))
+* **deps-dev:** bump ruff from 0.16.7 to 0.16.8 ([#311](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/311)) ([c52b97f](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/c52b97f8701eb9bf05b55b5f86bb4b4dae77a024))
+* **deps:** bump docker/build-push-action from 7.3.0 to 7.4.0 ([#318](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/318)) ([cae96c2](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/cae96c29dd24b92f13d4e48489bfd926f207faec))
+* **deps:** bump docker/setup-buildx-action from 4.3.0 to 4.4.1 ([#319](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/319)) ([5aeae9a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/5aeae9a754232da15839f486992b0ceacc5d485c))
+* **deps:** bump docker/setup-qemu-action from 4.3.0 to 4.4.0 ([#317](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/317)) ([cd5eca8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/cd5eca81f7edce02412c010e446a3f0cfd2f89c7))
+* **deps:** bump the codeql-action group with 4 updates ([#316](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/316)) ([3f3e290](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3f3e2905dd2c93ea7c6bb12649652d1e7adf5e42))
+* **deps:** regenerate the hashed locks Dependabot could not edit ([#321](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/321)) ([2d02e58](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2d02e58167aeee5c67c342d0d462e95bdf7c7451))
+* **package:** run the built wheel on 3.13, and say what the sdist is ([#299](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/299)) ([3a8924b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3a8924bc8ee3e7e9396e19e19f8368ce0ad547a9))
+* **package:** the bytecode exclusion had no guard and nothing to exclude ([#328](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/328)) ([e3aadc8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/e3aadc89f46c3df97e63435ee36e729afe5ce790))
+* **reports:** the reading guide described the contract the kit replaced ([#286](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/286)) ([35ab4b2](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/35ab4b25e8dd7d3e17085e6ca73aa54e5fd7462e))
+* **reproducibility:** the promise named the epoch and not the other inputs ([#306](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/306)) ([a1f9dce](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/a1f9dcee353d01960a5ac9e3154c48a39d40e057))
+* two claims about the report contract that the code does not back ([#285](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/285)) ([995c94f](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/995c94fedfd32a4a2a1e6907722581e05d067132))
+
+## [10.0.24](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.23...v10.0.24) (2026-09-19)
+
+
+### Fixes
+
+* **action:** an absolute output-dir made three outputs point at nothing ([#272](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/272)) ([4212421](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/4212421bb8884dcaa1e5bba4bf935b270b0a49a5))
+* **cli:** four messages that said something other than what the tool does ([#270](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/270)) ([99bbf7a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/99bbf7ad1c67670592980502e83a65cdf54cf7d0))
+* **container:** remove a build argument the Dockerfile never read ([#273](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/273)) ([1fdf01b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/1fdf01bf4cfd10dd6dfe726705673e4e28c1b662))
+* **deps:** two declared floors that promised an environment the CLI dies in ([#276](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/276)) ([3df2e0b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3df2e0b41be128c74afadf26705cc9b2035ebc78))
+* **init:** the scaffolded workflow enforced a gate the adopter did not choose ([#277](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/277)) ([0d11da8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/0d11da828f033b2ff112602d0f0750b4e48aa289))
+* **release:** sign the sample-reports commit through the API ([#268](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/268)) ([ecf0bd7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/ecf0bd7a52f04b92385847e9dc2f0527dfba9177))
+* **scan-sast:** say what failed when Semgrep never started ([#269](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/269)) ([b867579](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b86757927282cc63a973a8cd05453c4dd6b7d18d))
+* **security:** eleven shipped commands ran the repository they were scanning ([#275](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/275)) ([2192bac](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2192bac02a158a68b79b2e6822a26459c456b3c7))
+
+## [10.0.23](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.22...v10.0.23) (2026-09-16)
+
+
+### Fixes
+
+* **ci:** the one test that talks to GitHub has never run anywhere ([#260](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/260)) ([a68b400](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/a68b400224026caf730ead88fa8f59b5594375d6))
+* **ci:** the secret-history scan breaks tomorrow, and two gates nothing held in place ([#256](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/256)) ([946111b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/946111b251c11ba92ed537039d307aa224dadc0b))
+* **ci:** two checks that produced output nobody ever saw ([#255](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/255)) ([bc1dd3d](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/bc1dd3d66b573840759c65d1b2afdd871c1a9d2e))
+* **cli:** a deferred format that answered as if it had never been considered ([#264](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/264)) ([9c48ed5](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9c48ed57a6e6c5840d8e7b48859e6f007b2ed460))
+* **evaluate:** nine controls that spoke about evidence they never read ([#254](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/254)) ([f4b5a6e](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/f4b5a6ec1f245b5d13b302ffe1b255dbc1768d96))
+* **findings:** the merge key printed the operator's directory chain ([#262](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/262)) ([3d86e14](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/3d86e1424e08fc25bb5d55a795b218270fcb3fab))
+* **parsers:** a UTF-16 buildspec hid a hardcoded key, and nothing withdrew ([#265](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/265)) ([d778457](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/d77845725fc01dbf6733ec5491171d2154073d43))
+* **release:** the commit release-please reads and does not write ([#263](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/263)) ([25c11a7](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/25c11a76b3ea9e726bc576d24b6390a86fe2d407))
+* **release:** twelve dependency bumps the changelog never mentioned ([#259](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/259)) ([423a55c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/423a55c7efa7d6718a37ad626f8e4108f9efdb87))
+
+
+### Notes
+
+* **evidence-export:** guidance written for a release line that ended four majors ago ([#266](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/266)) ([1f0b90d](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/1f0b90d9f45e2aede324ba4cf2163c71c269d591))
+* **release:** what the transient release PR costs, and why CI is not gated ([#261](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/261)) ([2ea564b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2ea564b037d5d146bbd53fb08feb1fa69febe004))
+* **security:** two settings the API accepts and discards, written down ([#267](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/267)) ([b0d6bfc](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b0d6bfc7b83684b0be7bb08613b319f7bcd70ace))
+
+## [10.0.22](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.21...v10.0.22) (2026-09-15)
+
+
+### Fixes
+
+* **cli:** a stream that is gone made the kit report a defect in itself ([#245](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/245)) ([2670da8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2670da86ed7a55dd51e4f3415f1e17bbe710abea))
+* **containers:** a Containerfile was never discovered, and two discovery functions had drifted ([#244](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/244)) ([cdca6c6](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/cdca6c6b489583d95ff424c745b008ad066da08b))
+* **containers:** a stage name is not an image, and a cap is not an absence ([#251](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/251)) ([319b0c1](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/319b0c12e2b0fdeb792188f67f012036cb30bde7))
+* **containers:** one stage called AS build is one stage, not a multi-stage build ([#247](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/247)) ([9c492d4](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/9c492d4e3bed26fdd677c6008e50da1a6693205e))
+* **containers:** three Dockerfile controls answered PASS about files they had not read ([#231](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/231)) ([08f14d2](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/08f14d21163e440339d7b501b9976442516f2fa2))
+* **evaluate:** SEC-DEPREV-011 denied a dependency review it could not read ([#250](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/250)) ([19891ee](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/19891eeff9122cd0f1d648b834c2ea0dade147f8))
+* **export-policy:** a control id reached the generated policy as syntax, not as a string ([#230](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/230)) ([20593f3](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/20593f3c3e6009924963829bbaa9da3633b86697))
+* **limits:** the depth budget counted brackets, and block-style YAML has none ([#242](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/242)) ([7325910](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/7325910c1a915d0089ac40381f2fe5a0b7e39e0c))
+* **parsers:** one unreadable file ended the whole audit, and the guard that watches for that class was flaky ([#229](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/229)) ([339a50e](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/339a50e059b19b0aa8e57a6abdc9ac71b4aaa3f0))
+* **reports:** two reports that looked complete and were not ([#248](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/248)) ([af31526](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/af31526a19a849b2a15fa31ecb420d8e338c8015))
+* **reports:** the Markdown report could forge its own conclusion, and the batch named the host ([#246](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/246)) ([1c79307](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/1c793073634e821580625351d655227b68d0b930))
+* **scan-k8s:** a GitHub Actions workflow counted as a scanned Kubernetes manifest ([#243](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/243)) ([e41a9a2](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/e41a9a2a0c7c25873346d97f46d27d29de8857c9))
+* **scan-k8s:** fifteen controls scored 95% over a pod the parser refused ([#249](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/249)) ([7ac92a8](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/7ac92a803580b88fa73d758377f0f5e7dbc1f45d))
+* **tests:** the quadratic guard read the runner's noise as a defect ([#240](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/240)) ([2e64853](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2e64853ee5339f01b9d69dd583c781e7de8d3ef5))
+* **waivers:** a waiver that matched no control said nothing at all ([#252](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/252)) ([fa12208](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/fa12208b4fd4367eb41932e33e10c3882c0c4585))
+
+
+### Notes
+
+* **deps:** bump actions/deploy-pages from 5.0.0 to 5.0.1 ([#218](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/218)) ([4c72b8b](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/4c72b8beda160ba572c4f510ea4d162b970e1af3))
+* **deps:** bump docker/setup-qemu-action from 4.2.0 to 4.3.0 ([#217](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/217)) ([0cbd166](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/0cbd166ba37e240790195cf8e2664016769b02f2))
+* **deps:** bump the codeql-action group with 4 updates ([#239](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/239)) ([9461581](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/94615818e1fabc34c36535a3519398150bd73a90))
+* **security:** the libpcre2 advisories went from five to six and three files still said five ([#232](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/232)) ([98827f1](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/98827f1a8cef75677be914982c75df9ef193f1c1))
+
+## [10.0.21](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.20...v10.0.21) (2026-09-11)
+
+
+### Fixes
+
+* eighteen defects from a six-phase engineering campaign against v10.0.20 ([#221](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/221)) ([b95e777](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/b95e77735139e961d779e26fc2101b1cd901c0ef))
+* **parsers:** a CI file in the scanned repository decided how long the scan ran ([#222](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/222)) ([ca45489](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/ca4548938e2aca9091bc147602d7faac3de714f6))
+* **scanners:** three ways the kit answered about a file it had not read ([#225](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/225)) ([2db0ff4](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/2db0ff4808f6e6aff0796bae65e236e348151d56))
+* **security:** a token in an evidence file decided where the kit connected ([#224](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/224)) ([346718a](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/346718aa82adfe95e39ce020337d7c3b3007e5de))
+* turn the secret scanner back on, and correct the claims a six-phase campaign found stale ([#223](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/223)) ([191fe03](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/191fe0314b05f0350efbbdb8958866bc4c15afa7))
+* two guards that checked a shape instead of the thing they guarded ([#226](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/issues/226)) ([a4cae1c](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/a4cae1c1d5c3f7ec8e0e6185f357edba81bb2e17))
+
+## [10.0.20](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.19...v10.0.20) (2026-09-09)
+
+
+### Fixes
+
+* **evaluators:** a CODEOWNERS that assigns ownership to nobody earned a PASS ([632bc1e](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/632bc1ea35912902d4b40269fde083e7d48c1b6d))
+* **evaluators:** a commented-out CodeQL step earned a security PASS at high confidence ([c3f2db4](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/c3f2db422f4f1a4b96d31a5091975c1b8383c869))
+* **evaluators:** a config file that exists but configures nothing earned a PASS ([db69738](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/db69738e6e19abf144b778eb0cbd05cad1c75b4c))
+* **evaluators:** a truncated scan claimed the repository had no webhook receiver ([e9169b1](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/e9169b1d98833e60342fc0357da7c7da2d75858e))
+* five defects a new user hits on the documented path ([4f25472](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/4f254721cbdb70418796f6dfcdcf9d11e583f85a))
+* **parser:** a merge queue declared in the ordinary way was reported as absent ([37d5cde](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/commit/37d5cdeea0b94a3ff47665be61819d5e4d59726e))
+
 ## [10.0.19](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/compare/v10.0.18...v10.0.19) (2026-09-02)
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 from oss_policy_kit.application.evaluators._shared import (
     _COMMIT_SIGNATURE_HINTS,
     _DISTROLESS_MARKERS,
-    _DOCKER_FROM_RE,
     _IMAGE_SCAN_TOKENS,
     _KEYWORD_CI_SIGNAL_WARN,
     _OSV_SARIF_RELPATH,
@@ -20,49 +19,134 @@ from oss_policy_kit.application.evaluators._shared import (
     Path,
     _branch_protection_evidence,
     _find_dockerfiles,
+    _find_dockerfiles_capped,
     _parse_branch_protection_evidence,
     _parts_within_repo,
     _scan_sarif_epss_kev,
+    capped_repo_text,
     cast,
     contextlib,
+    docker_from_instructions,
     json,
+    preview_evidence_paths,
+    read_repo_text,
+    unchecked_workflow_paths,
+    unchecked_workflows_note,
+    unread_candidates_outcome,
 )
 
 # SLSA-SRC-005 / SLSA-SRC-008 delegate to the AUDIT-STREAM-060 evaluator, which lives
 # in the governance family. Explicit cross-family import (governance does not import
 # back, so no cycle).
 from oss_policy_kit.application.evaluators.governance import eval_audit_stream_060
+from oss_policy_kit.application.evaluators_common import (
+    DOCKERFILE_SCAN_LIMIT,
+    capped_evidence_text,
+    oversized_evidence_outcome,
+)
+from oss_policy_kit.application.input_limits import MAX_SARIF_BYTES, bad_input_detail
 
 _NO_ACTION_REQUIRED = "No action required."
 _PACKAGE_JSON = "package.json"
 
 
-def _unpinned_from_refs(dockerfiles: list[Path]) -> list[str]:
-    """Return ``<file>: <ref>`` entries for FROM base images not pinned by digest (excluding scratch)."""
+def _dockerfile_gap_clause(unread: list[str], *, truncated: bool) -> str:
+    """Why a control cannot speak for *every* Dockerfile, or ``""`` when it can.
+
+    Shared by the two controls that read Dockerfile contents, so that the limitation is
+    described the same way in both and cannot drift.
+    """
+
+    gaps = list(unread)
+    if truncated:
+        gaps.append(
+            f"the repository holds more than {DOCKERFILE_SCAN_LIMIT} Dockerfiles and only "
+            f"the first {DOCKERFILE_SCAN_LIMIT} were read"
+        )
+    if not gaps:
+        return ""
+    return "; ".join(gaps[:3]) + (" (and more)" if len(gaps) > 3 else "")
+
+
+def _from_refs_by_file(dockerfiles: list[Path]) -> tuple[list[str], list[str]]:
+    """Unpinned ``<file>: <ref>`` entries, and the files that back no claim either way.
+
+    A file lands in the second list when it could not be read, or when it was read and no
+    ``FROM`` came out of it. Both used to be skipped silently -- the read error by
+    ``contextlib.suppress(OSError)``, the empty result by there being nothing to append --
+    and skipping them is exactly what let the caller answer "all base images are
+    digest-pinned" about a file it had never seen a base image in. An unreadable Dockerfile,
+    an empty one and a binary one each produced that PASS.
+    """
 
     unpinned: list[str] = []
+    unread: list[str] = []
     for df in dockerfiles:
-        with contextlib.suppress(OSError):
-            content = df.read_text(encoding="utf-8", errors="replace")
-            for ref in _DOCKER_FROM_RE.findall(content):
-                if ref.lower() != "scratch" and "@sha256:" not in ref:
-                    unpinned.append(f"{df.name}: {ref}")
-    return unpinned
+        try:
+            # ``decode_source`` and not ``read_text(errors="replace")``. A UTF-16 Dockerfile read
+            # as UTF-8 arrives as mojibake, `_DOCKER_FROM_RE` matches nothing, and the caller
+            # then reports what it reports when there is genuinely nothing to report. Measured on
+            # identical content written twice:
+            #
+            #     UTF-8   CONT-IMAGE-001 = FAIL  "FROM instruction(s) without digest pin"
+            #     UTF-16  CONT-IMAGE-001 = PASS  "All FROM instructions use digest-pinned"
+            #
+            # A positive claim about a security control, from any Windows editor that saves as
+            # UTF-16.
+            content = capped_repo_text(df)
+        except OSError as exc:
+            # `bad_input_detail` and not `str(exc)`: the latter carries the absolute filename
+            # and would leak the cwd into the report (M-002).
+            unread.append(f"{df.name}: {bad_input_detail(exc)}")
+            continue
+        froms = docker_from_instructions(content)
+        if not froms:
+            unread.append(f"{df.name}: no FROM instruction was found in it")
+            continue
+        for entry in froms:
+            # `FROM base` where an earlier line said `AS base` is not a pull, so there is no
+            # digest to ask for. Judging it as an image failed a Dockerfile whose only
+            # registry reference was digest-pinned on its first line.
+            if entry.names_a_stage:
+                continue
+            if entry.ref.lower() != "scratch" and "@sha256:" not in entry.ref:
+                unpinned.append(f"{df.name}: {entry.ref}")
+    return unpinned, unread
 
 
 def eval_cont_image_001(ctx: EvalContext) -> EvalOutcome:
     """CONT-IMAGE-001: Dockerfile base images pinned to immutable digest (@sha256:...)."""
-    dockerfiles = _find_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
-            reason="No Dockerfile detected at repository root or common paths.",
-            remediation="Not applicable until a Dockerfile is added to the repository.",
+            reason="No Dockerfile or Containerfile detected at repository root or common paths.",
+            remediation="Not applicable until a Dockerfile or Containerfile is added to the repository.",
             evidence_sources=[],
             confidence="high",
         )
-    unpinned = _unpinned_from_refs(dockerfiles)
+    unpinned, unread = _from_refs_by_file(dockerfiles)
     if not unpinned:
+        # An unpinned image found anywhere is reported below whatever else went wrong: this
+        # withdrawal replaces a PASS, never a FAIL. `manual-review-required` trips no
+        # `--fail-on fail`, so ordering it ahead of a real finding would turn a red pipeline
+        # green, which is the larger mistake of the two.
+        clause = _dockerfile_gap_clause(unread, truncated=truncated)
+        if clause:
+            return EvalOutcome(
+                status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+                reason=(
+                    "Cannot confirm every base image is digest-pinned. Nothing unpinned was found "
+                    f"in what was read, but {clause}."
+                ),
+                remediation=(
+                    "Make the listed file(s) readable, or give each one a FROM instruction, then "
+                    "re-run. Until then this control claims nothing either way; run with "
+                    "'--fail-on degraded' to treat it as a failure."
+                ),
+                evidence_sources=[str(p.resolve()) for p in dockerfiles],
+                confidence="low",
+            )
         return EvalOutcome(
             status=ControlStatus.PASS,
             reason="All Dockerfile FROM instructions use digest-pinned base images.",
@@ -91,24 +175,32 @@ def eval_cont_image_001(ctx: EvalContext) -> EvalOutcome:
 
 def eval_cont_image_002(ctx: EvalContext) -> EvalOutcome:
     """CONT-IMAGE-002: Dockerfile declares a non-root USER instruction."""
-    dockerfiles = _find_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
-            reason="No Dockerfile detected at repository root or common paths.",
-            remediation="Not applicable until a Dockerfile is added to the repository.",
+            reason="No Dockerfile or Containerfile detected at repository root or common paths.",
+            remediation="Not applicable until a Dockerfile or Containerfile is added to the repository.",
             evidence_sources=[],
             confidence="high",
         )
     root_user: list[Path] = []
     missing_user: list[Path] = []
+    unread: list[str] = []
     for df in dockerfiles:
-        with contextlib.suppress(OSError):
-            content = df.read_text(encoding="utf-8", errors="replace")
-            if _ROOT_USER_RE.search(content):
-                root_user.append(df)
-            elif not _USER_RE.search(content):
-                missing_user.append(df)
+        try:
+            content = capped_repo_text(df)
+        except OSError as exc:
+            # Was `contextlib.suppress(OSError)`, which made an unreadable Dockerfile
+            # indistinguishable from one declaring a non-root USER. A file saying `USER root`
+            # with its read denied produced PASS, and the sentence below counted it among the
+            # "file(s) checked". Same defect as CONT-IMAGE-001, found by sweeping its siblings.
+            unread.append(f"{df.name}: {bad_input_detail(exc)}")
+            continue
+        if _ROOT_USER_RE.search(content):
+            root_user.append(df)
+        elif not _USER_RE.search(content):
+            missing_user.append(df)
     if root_user:
         names = ", ".join(p.name for p in root_user[:3])
         return EvalOutcome(
@@ -129,6 +221,23 @@ def eval_cont_image_002(ctx: EvalContext) -> EvalOutcome:
             ),
             evidence_sources=[str(p.resolve()) for p in missing_user],
             confidence="medium",
+        )
+    # After both failures, never before them: a withdrawal satisfies `--fail-on fail`, so
+    # putting it first would clear a real `USER root` out of a pipeline that was correctly red.
+    clause = _dockerfile_gap_clause(unread, truncated=truncated)
+    if clause:
+        return EvalOutcome(
+            status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+            reason=(
+                "Cannot confirm every Dockerfile declares a non-root USER. No root user was found "
+                f"in what was read, but {clause}."
+            ),
+            remediation=(
+                "Make the listed file(s) readable, then re-run. Until then this control claims "
+                "nothing either way; run with '--fail-on degraded' to treat it as a failure."
+            ),
+            evidence_sources=[str(path.resolve()) for path in dockerfiles],
+            confidence="low",
         )
     return EvalOutcome(
         status=ControlStatus.PASS,
@@ -155,7 +264,7 @@ def eval_cont_image_003(ctx: EvalContext) -> EvalOutcome:
     )
     for p in all_ci_paths:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
             if any(tok in text for tok in _IMAGE_SCAN_TOKENS):
                 return EvalOutcome(
                     status=ControlStatus.PASS,
@@ -170,12 +279,15 @@ def eval_cont_image_003(ctx: EvalContext) -> EvalOutcome:
                 )
     return EvalOutcome(
         status=ControlStatus.FAIL,
-        reason="No container image scanning signal detected in CI (Trivy, Grype, Snyk, Anchore, or equivalent).",
+        reason=(
+            "No container image scanning signal detected in CI (Trivy, Grype, Snyk, Anchore, "
+            f"or equivalent).{unchecked_workflows_note(ctx.workflows)}"
+        ),
         remediation=(
             "Add an image scanning step to your CI pipeline. "
             "Example: uses: aquasecurity/trivy-action@<sha> with image-ref: <your-image>."
         ),
-        evidence_sources=[],
+        evidence_sources=unchecked_workflow_paths(ctx.workflows),
         confidence="medium",
     )
 
@@ -205,7 +317,7 @@ def _is_ml_bom_marker_file(p: Path, repo_root: Path) -> bool:
 
     if not p.is_file() or ".git" in _parts_within_repo(p, repo_root):
         return False
-    sample = p.read_text(encoding="utf-8", errors="replace")[:8000].lower()
+    sample = capped_repo_text(p)[:8000].lower()
     return "machine-learning-model" in sample or "modelcard" in sample or "ml-bom" in sample
 
 
@@ -246,8 +358,11 @@ def eval_worm_postinstall_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="high",
         )
+    oversized = oversized_evidence_outcome(pkg, label="Package manifest")
+    if oversized is not None:
+        return oversized
     with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = json.loads(pkg.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(pkg) or "null")
         if isinstance(data, dict):
             raw_scripts = data.get("scripts")
             scripts = cast(dict[str, Any], raw_scripts) if isinstance(raw_scripts, dict) else {}
@@ -345,12 +460,19 @@ def eval_worm_lockfile_drift_001(ctx: EvalContext) -> EvalOutcome:
 def eval_worm_publish_scope_001(ctx: EvalContext) -> EvalOutcome:
     """WORM-PUBLISH-SCOPE-001: publish workflow scoped to main/release branches."""
     publish_paths: list[Path] = []
+    unread: list[Path] = []
     for p in ctx.workflows.workflow_paths:
-        with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
-            if "npm publish" in text or "twine upload" in text or "pypi-publish" in text or "cargo publish" in text:
-                publish_paths.append(p)
+        read = read_repo_text(p, label="Workflow")
+        if read.unread:
+            unread.append(p)
+            continue
+        text = read.text.lower()
+        if "npm publish" in text or "twine upload" in text or "pypi-publish" in text or "cargo publish" in text:
+            publish_paths.append(p)
     if not publish_paths:
+        withdrawn = unread_candidates_outcome(unread, what="whether this repository publishes to a package registry")
+        if withdrawn is not None:
+            return withdrawn
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
             reason="No publish workflow detected.",
@@ -361,7 +483,7 @@ def eval_worm_publish_scope_001(ctx: EvalContext) -> EvalOutcome:
     risky: list[Path] = []
     for p in publish_paths:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
             # Look for tag-only or branch-restricted triggers.
             has_branch_restriction = any(
                 pat in text
@@ -441,7 +563,7 @@ def eval_slsa_src_002(ctx: EvalContext) -> EvalOutcome:
     matched: list[Path] = []
     for p in candidates:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
             if any(h in text for h in _COMMIT_SIGNATURE_HINTS):
                 matched.append(p)
     if not matched:
@@ -595,6 +717,9 @@ def eval_sca_kev_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="medium",
         )
+    oversized = oversized_evidence_outcome(evidence, label="OSV-Scanner SARIF", limit=MAX_SARIF_BYTES)
+    if oversized is not None:
+        return oversized
     scan = _scan_sarif_epss_kev(evidence)
     kev, err = scan.kev, scan.error
     if err is not None:
@@ -658,6 +783,9 @@ def eval_sca_epss_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="medium",
         )
+    oversized = oversized_evidence_outcome(evidence, label="OSV-Scanner SARIF", limit=MAX_SARIF_BYTES)
+    if oversized is not None:
+        return oversized
     scan = _scan_sarif_epss_kev(evidence)
     high_epss, err = scan.high_epss, scan.error
     if err is not None:
@@ -817,37 +945,41 @@ def eval_slsa_src_008(ctx: EvalContext) -> EvalOutcome:
     return eval_audit_stream_060(ctx)
 
 
-def _discover_dockerfiles(repo_root: Path) -> list[Path]:
-    """Return root Dockerfile/Containerfile plus any nested Dockerfiles (excluding .git)."""
+def _final_stage_bases(dockerfiles: list[Path]) -> tuple[list[tuple[str, str]], list[str]]:
+    """``([(file, final FROM ref)], [files that yielded no FROM])`` -- one entry per build file.
 
-    dockerfiles: list[Path] = []
-    for name in ("Dockerfile", "Containerfile"):
-        p = repo_root / name
-        if p.is_file():
-            dockerfiles.append(p)
-    with contextlib.suppress(OSError):
-        for p in sorted(repo_root.glob("**/Dockerfile")):
-            if p not in dockerfiles and ".git" not in _parts_within_repo(p, repo_root):
-                dockerfiles.append(p)
-    return dockerfiles
+    The final ``FROM`` is the image that ships. The previous version collected every ``FROM``
+    line across every file into one list and asked whether ANY of them looked distroless, so a
+    throwaway ``FROM scratch`` build stage passed a build whose runtime image is `alpine:3.19`.
+    It even computed the final line into a local and then did not use it for the decision.
 
+    Reads through `_DOCKER_FROM_RE`, which tolerates lowercase, indentation and the flags a
+    multi-arch build puts between `FROM` and the image -- the same spellings that made
+    CONT-IMAGE-001 answer PASS about unpinned images.
+    """
 
-def _collect_dockerfile_from_lines(dockerfiles: list[Path]) -> list[str]:
-    """Return all lowercased ``FROM ...`` lines across the given Dockerfiles."""
-
-    from_lines: list[str] = []
-    for p in dockerfiles:
-        with contextlib.suppress(OSError):
-            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-                stripped = line.strip().lower()
-                if stripped.startswith("from "):
-                    from_lines.append(stripped)
-    return from_lines
+    finals: list[tuple[str, str]] = []
+    unread: list[str] = []
+    for path in dockerfiles:
+        try:
+            content = capped_repo_text(path)
+        except OSError as exc:
+            unread.append(f"{path.name}: {bad_input_detail(exc)}")
+            continue
+        froms = docker_from_instructions(content)
+        if not froms:
+            unread.append(f"{path.name}: no FROM instruction was found in it")
+            continue
+        # `.resolved`, not `.ref`. The last stage of a layered build is written `FROM base`,
+        # and asking whether the string "base" looks distroless answers about a name rather
+        # than about the image that ships.
+        finals.append((path.name, froms[-1].resolved.lower()))
+    return finals, unread
 
 
 def eval_cont_distroless_001(ctx: EvalContext) -> EvalOutcome:
     """CONT-DISTROLESS-001: container base image is distroless / minimal."""
-    dockerfiles = _discover_dockerfiles(ctx.repo_root)
+    dockerfiles, truncated = _find_dockerfiles_capped(ctx.repo_root)
     if not dockerfiles:
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
@@ -856,28 +988,49 @@ def eval_cont_distroless_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="high",
         )
-    from_lines = _collect_dockerfile_from_lines(dockerfiles)
-    if not from_lines:
+    finals, unread = _final_stage_bases(dockerfiles)
+    if not finals:
         return EvalOutcome(
             status=ControlStatus.MANUAL_REVIEW_REQUIRED,
-            reason="Dockerfile present but no FROM line parsed.",
-            remediation="Ensure the Dockerfile declares a base image.",
-            evidence_sources=[str(dockerfiles[0].resolve())],
+            reason=(f"{len(dockerfiles)} build file(s) present but no FROM instruction was read in any of them."),
+            remediation="Ensure the Dockerfile or Containerfile declares a base image.",
+            evidence_sources=preview_evidence_paths(dockerfiles),
             confidence="low",
         )
-    final_from = from_lines[-1]
-    if any(m in line for line in from_lines for m in _DISTROLESS_MARKERS):
+    # The final stage is the image that ships. Asking whether ANY stage looked minimal passed a
+    # build whose runtime image is alpine because an earlier throwaway stage said `FROM scratch`.
+    not_minimal = [(name, ref) for name, ref in finals if not any(m in ref for m in _DISTROLESS_MARKERS)]
+    if not_minimal:
+        sample = "; ".join(f"{name}: {ref[:48]}" for name, ref in not_minimal[:3])
         return EvalOutcome(
-            status=ControlStatus.PASS,
-            reason="Container build uses a distroless / minimal base image (Chainguard, Wolfi, distroless, scratch).",
-            remediation="Keep using minimal bases; rebuild regularly to inherit upstream CVE fixes.",
+            status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+            reason=f"Final base image does not appear distroless/minimal ({sample}).",
+            remediation="Consider a distroless / Chainguard / Wolfi / scratch base to reduce attack surface.",
             evidence_sources=[str(p.resolve()) for p in dockerfiles[:2]],
-            confidence="medium",
+            confidence="low",
+        )
+    clause = _dockerfile_gap_clause(unread, truncated=truncated)
+    if clause:
+        return EvalOutcome(
+            status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+            reason=(
+                "Cannot confirm every build file ends on a distroless base. Every final stage that "
+                f"was read is minimal, but {clause}."
+            ),
+            remediation=(
+                "Make the listed file(s) readable, then re-run. Until then this control claims "
+                "nothing either way; run with '--fail-on degraded' to treat it as a failure."
+            ),
+            evidence_sources=[str(p.resolve()) for p in dockerfiles],
+            confidence="low",
         )
     return EvalOutcome(
-        status=ControlStatus.MANUAL_REVIEW_REQUIRED,
-        reason=f"Final base image does not appear distroless/minimal ({final_from[:80]}).",
-        remediation="Consider a distroless / Chainguard / Wolfi / scratch base to reduce attack surface.",
+        status=ControlStatus.PASS,
+        reason=(
+            f"Every build file ends on a distroless / minimal base image "
+            f"({len(finals)} checked: Chainguard, Wolfi, distroless or scratch)."
+        ),
+        remediation="Keep using minimal bases; rebuild regularly to inherit upstream CVE fixes.",
         evidence_sources=[str(p.resolve()) for p in dockerfiles[:2]],
-        confidence="low",
+        confidence="medium",
     )

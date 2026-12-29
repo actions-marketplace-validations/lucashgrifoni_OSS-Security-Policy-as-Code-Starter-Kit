@@ -4,7 +4,7 @@ This page maps the controls and profiles bundled with the kit to the AppSec /
 DevSecOps frameworks operators most often have to defend against. It is a **mapping**, not a
 **certification claim**.
 
-> **Snapshot — v6.x refresh complete (2026-05-25).** As of **v10.0.1** the kit bundles
+> **Snapshot — v6.x refresh complete (2026-05-25), counts current as of v10.0.27.** The kit bundles
 > **222 controls / 56 profiles**, and the per-framework tables below now map the v6.x families:
 > **AI/LLM (NIST 800-218A), AI agent + MCP, OWASP Agentic ASI, EU AI Act, OpenSSF Security
 > Insights** (the *AI / regulatory frameworks* sections), **GitLab CI** (`GL-PIPE-*` → OWASP CICD
@@ -419,8 +419,8 @@ the closest one, not a claim that the framework requires the control. The contro
 |---|---|---|---|
 | Container runtime posture | `CONT-RUNTIME-001` .. `CONT-RUNTIME-006`, `CONT-DISTROLESS-001`, `CONT-IMAGE-002` | CIS Docker Benchmark 4.1 (non-root), 4.6 (HEALTHCHECK), 5.x (runtime); NIST SP 800-190 4.4 | The container family shipped after the CIS Kubernetes section was written, and CIS Docker is not one of the nine frameworks |
 | Container image signing | `CONT-SIGN-001` | SLSA v1.0 Build L2 (signed provenance); OWASP CI/CD Top 10 CICD-SEC-9 | Sits with SLSA in spirit; the SLSA section lists only the GitHub build-track controls |
-| Webhook ingestion | `SEC-WEBHOOK-001` .. `SEC-WEBHOOK-008` | OWASP ASVS 5.0 V13 (API and web service), V2 (validation); OWASP API Security Top 10 API2 (authentication), API4 (resource consumption) | Application-layer controls; every framework above is supply-chain or platform |
-| EU AI Act readiness | `LLM-AI-ACT-001` .. `LLM-AI-ACT-006` | EU AI Act Article 11 and Annex IV (technical documentation), Article 12 (record keeping) | The EU AI Act section below covers the profile; the ID-level rows lived only in the profile file |
+| Webhook ingestion | `SEC-WEBHOOK-001`, `SEC-WEBHOOK-002`, `SEC-WEBHOOK-HMAC-001`, `SEC-WEBHOOK-TIMING-002`, `SEC-WEBHOOK-REPLAY-003`, `SEC-WEBHOOK-BODY-004`, `SEC-WEBHOOK-IDEMP-005`, `SEC-WEBHOOK-ROTATE-006` | OWASP ASVS 5.0 V13 (API and web service), V2 (validation); OWASP API Security Top 10 API2 (authentication), API4 (resource consumption) | Application-layer controls; every framework above is supply-chain or platform |
+| EU AI Act readiness | `LLM-AI-ACT-001` .. `LLM-AI-ACT-003`, `LLM-AI-ACT-DEV-002`, `LLM-AI-ACT-PERF-004`, `LLM-AI-ACT-CYBER-006`, `LLM-AI-ACT-CHANGE-007`, `LLM-AI-ACT-STD-008`, `LLM-AI-ACT-PMM-009` | EU AI Act Article 11 and Annex IV (technical documentation), Article 12 (record keeping) | The EU AI Act section below covers the profile; the ID-level rows lived only in the profile file |
 | MCP agent guardrails | `MCP-CONFIRM-001`, `MCP-EGRESS-001` | OWASP Top 10 for LLM Applications LLM06 (excessive agency), LLM02 (sensitive disclosure); OWASP ASI04 / ASI08 | Added with the agentic family in v10; the ASI table lists the `ASI-*` IDs only |
 | OIDC publication | `PUBLISH-OIDC-001` .. `PUBLISH-OIDC-003` | SLSA v1.0 Build L2/L3 (hosted build, no long-lived credentials); OWASP CI/CD Top 10 CICD-SEC-6 (credential hygiene), CICD-SEC-2 (identity management) | Trusted Publishing post-dates the SLSA and CI/CD sections |
 | Workflow integrity signals | `SCANNER-INTEGRITY-001`, `GH-WF-LOCKFILE-001`, `GH-EGRESS-NATIVE-001`, `GH-RUNNER-062`, `GH-WF-018`, `GH-REL-021`, `GH-IMMUTREL-070`, `ORG-ACTPOL-071` | OWASP CI/CD Top 10 CICD-SEC-3 (dependency chain abuse), CICD-SEC-4 (poisoned pipeline execution), CICD-SEC-8 (third-party services), CICD-SEC-9 (artifact integrity); SLSA v1.2 Source Track (immutable references) | Each was added for a specific incident class (egress exfiltration, runner pinning, immutable releases) after the CI/CD table was fixed at ten rows |
@@ -439,7 +439,7 @@ After mapping the catalog to all nine frameworks above, the explicit decisions a
 ### Decision 1 — No new profiles in v5.0.0 (historical, superseded post-v5.0.0)
 
 > **Historical context**: this decision was taken at the v5.0.0 mapping iteration when the
-> kit shipped 20 profiles. The profile count has since grown to 36 (v5.8.1), incorporating
+> kit shipped 20 profiles. The profile count has since grown to 56, incorporating
 > IaC posture (`iac-{terraform,cfn,pulumi,bicep}-baseline-1`), Kubernetes / container
 > baselines, webhook receiver hardening, AppSec native (`appsec-sast-sca-1`), and additional
 > framework-aligned advisories. The argument structure below was the original v5.0.0
@@ -587,7 +587,7 @@ area an ASVS / 800-53 audit needs to cover), but it does not claim to **prove** 
 
 ## v5.4.0 framework alignment profiles
 
-Seven multi-platform profiles introduced in v5.4.0 bundle existing controls into framework-specific mappings, plus one **AppSec native bundle** (`appsec-sast-sca-1`) that combines SAST + SCA + secret scanning + dependency hygiene. None of them adds new controls; they reuse the existing 70-control catalog. Below is a one-paragraph mapping per profile. Detailed per-control rationale lives inside the corresponding `profile.yaml` `description:` and `audience:` fields.
+Seven multi-platform profiles introduced in v5.4.0 bundle existing controls into framework-specific mappings, plus one **AppSec native bundle** (`appsec-sast-sca-1`) that combines SAST + SCA + secret scanning + dependency hygiene. None of them adds new controls; they reuse the existing catalog (70 controls when this section was written; 222 today — see [controls-catalog.md](controls-catalog.md)). Below is a one-paragraph mapping per profile. Detailed per-control rationale lives inside the corresponding `profile.yaml` `description:` and `audience:` fields.
 
 ### `osps-baseline-1` — OpenSSF OSPS Baseline
 
@@ -621,7 +621,7 @@ Stricter version of `cra-eu-ready-1`, aimed at the EU CRA full-obligations deadl
 
 ### `appsec-sast-sca-1` — AppSec native bundle (SAST + SCA + secret scanning + dependency hygiene)
 
-Multi-platform profile aimed at AppSec teams using the kit as part of pipeline AppSec, not just as OSS governance. 11 controls grouped in four areas: **SAST** (`SEC-CODEQL-010`, `SAST-SEMGREP-064`), **SCA** (`SEC-DEPREV-011`, `DEP-UPDATE-001`, `SEC-PINLOCK-052`), **secret scanning** (`SEC-SECRETS-050`, `SEC-GITIGNORE-051`, `GH-PLAT-026`), and **dependency integrity** (`CI-PIN-008`, `CI-WFCALLSHA-055`), plus governance sustaining (`GOV-WAIV-014`). Hard-gate-capable when paired with `oss-policy-kit scan-sast`: that command produces the Semgrep evidence file consumed by `SAST-SEMGREP-064`. Without that evidence, the SAST control returns `manual-review-required` (does not trip `--fail-on fail`); with it, the profile reaches deterministic + evidence-backed posture suitable for `--fail-on fail`. Recommended workflow: `oss-policy-kit scan-sast --target . && oss-policy-kit evaluate --target . --profile appsec-sast-sca-1 --fail-on fail`. This is the first bundled profile to consume `SAST-SEMGREP-064` (promoted from `experimental` to `stable` alongside this profile).
+Multi-platform profile aimed at AppSec teams using the kit as part of pipeline AppSec, not just as OSS governance. 17 controls grouped in four areas: **SAST** (`SEC-CODEQL-010`, `SAST-SEMGREP-064`, `SAST-ZIZMOR-066`, `SAST-POUTINE-067`), **SCA** (`SEC-DEPREV-011`, `DEP-UPDATE-001`, `SEC-PINLOCK-052`, `SAST-OSV-068`, `SCA-KEV-001`, `SCA-EPSS-001`), **secret scanning** (`SEC-SECRETS-050`, `SEC-GITIGNORE-051`, `GH-PLAT-026`, `SAST-GITLEAKS-069`), and **dependency integrity** (`CI-PIN-008`, `CI-WFCALLSHA-055`), plus governance sustaining (`GOV-WAIV-014`). Hard-gate-capable when paired with `oss-policy-kit scan-sast`: that command produces the Semgrep evidence file consumed by `SAST-SEMGREP-064`. Without that evidence, the SAST control returns `manual-review-required` (does not trip `--fail-on fail`); with it, the profile reaches deterministic + evidence-backed posture suitable for `--fail-on fail`. Recommended workflow: `oss-policy-kit scan-sast --target . && oss-policy-kit evaluate --target . --profile appsec-sast-sca-1 --fail-on fail`. This is the first bundled profile to consume `SAST-SEMGREP-064` (promoted from `experimental` to `stable` alongside this profile).
 
 ---
 
@@ -807,4 +807,9 @@ The AI / regulatory sections above describe **shipped** capability (v6.0.0–v6.
 Art.13/14, SLSA Source L2, EPSS/KEV/fuzz/merge-queue/egress) are mapped into their framework
 sections above. The 2026-05-25 refresh also re-audited every backtick-cited control ID against
 `catalog.yaml` and fixed the two stale references left by v6 renames (`CI-PIN-001` → `CI-PIN-008`,
-`REL-CHANGE-001` → `REL-CHANGE-012`). All cited control IDs now resolve.
+`REL-CHANGE-001` → `REL-CHANGE-012`). That pass read single IDs only, so it went past the
+closing endpoint of two `A .. B` ranges in the table above, and both named a control the
+catalog has never defined — the webhook and EU AI Act families are named, not numbered, so no
+sequential range describes them. Both rows now list their members. The page is held against
+`catalog.yaml` by `tests/docs/test_cited_control_ids_resolve.py`, ranges included, rather than
+by a dated re-audit that has to be remembered.

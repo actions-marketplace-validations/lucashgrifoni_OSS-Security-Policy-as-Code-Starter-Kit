@@ -1,8 +1,9 @@
 """Shared evaluator helpers.
 
 Holds the small set of building blocks reused across evaluator modules
-(``evaluators.py``, ``evaluators_iac.py``, ``evaluators_fuzzing.py``,
-and the upcoming ``evaluators_containers.py`` / ``evaluators_k8s.py``).
+(the ``evaluators`` package, ``evaluators_iac.py``,
+``evaluators_fuzzing.py``, ``evaluators_containers.py`` and
+``evaluators_k8s.py``).
 
 The helpers here are intentionally narrow:
 
@@ -18,10 +19,11 @@ The helpers here are intentionally narrow:
 - :func:`load_packaged_schema` reads a JSON schema bundled under
   ``oss_policy_kit.data.schema``.
 
-This module is part of the v5.6 refactor that is gradually splitting
-``application/evaluators.py`` along category boundaries. The legacy
-underscore-prefixed aliases inside ``evaluators.py`` continue to work so
-existing call sites keep their byte-equivalent semantics.
+This module came out of the v5.6 refactor that split
+``application/evaluators.py`` along category boundaries. That split
+finished in ADR-026, which replaced the module with the ``evaluators``
+package; the helpers keep the names they were given here, so call sites
+that followed the split keep their byte-equivalent semantics.
 """
 
 from __future__ import annotations
@@ -118,9 +120,12 @@ def read_scanner_evidence(
             confidence="low",
         )
 
+    oversized = oversized_evidence_outcome(evidence, label=f"{label} evidence")
+    if oversized is not None:
+        return oversized
     regenerate = f"Re-run `{regenerate_cmd}` to regenerate the evidence file."
     try:
-        data = json.loads(evidence.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(evidence) or "null")
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return _review(
             f"Could not parse {label} evidence file {evidence.name}: {bad_input_detail(exc)}",
@@ -175,6 +180,45 @@ def evidence_placeholder_outcome(evidence: Path, placeholders: list[str]) -> Eva
     )
 
 
+def capped_evidence_text(path: Path, *, label: str = "Evidence", limit: int = MAX_EVIDENCE_BYTES) -> str:
+    """JSON evidence text, refused past *limit* bytes. OSError still propagates.
+
+    A SARIF file takes ``MAX_SARIF_BYTES``; everything else keeps the default.
+
+    These files live under ``.oss-policy-kit/evidence/`` inside the repository being audited, so
+    the repository writes them. ``validate_json_evidence`` has capped its own path since it was
+    written; the readers that bypass it did not, which is the gap this closes.
+
+    ``utf-8-sig`` is kept exactly: these are JSON documents and a BOM is legal in front of one.
+    """
+
+    if oversize_reason(path, limit, label=label) is not None:
+        return ""
+    return path.read_text(encoding="utf-8-sig")
+
+
+def oversized_evidence_outcome(
+    path: Path, *, label: str = "Evidence", limit: int = MAX_EVIDENCE_BYTES
+) -> EvalOutcome | None:
+    """The outcome that names the size of a file past *limit* bytes, or None below it.
+
+    ``capped_evidence_text`` reads such a file as empty, and a reader that parses the result
+    describes an empty document instead: "missing required fields", "unparseable", "no evidence".
+    That sends the operator to repair a file that may be valid.
+    """
+
+    oversize = oversize_reason(path, limit, label=label)
+    if oversize is None:
+        return None
+    return EvalOutcome(
+        status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+        reason=oversize,
+        remediation=f"Keep {path.name} under the {limit // (1024 * 1024)} MiB limit and evaluate again.",
+        evidence_sources=[str(path.resolve())],
+        confidence="low",
+    )
+
+
 def validate_json_evidence(
     evidence: Path,
     *,
@@ -187,7 +231,7 @@ def validate_json_evidence(
     if oversize is not None:
         return None, oversize, []
     try:
-        data = json.loads(evidence.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(evidence) or "null")
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         # M-002: this string is returned verbatim as the ``reason`` of eval_org_mfa_001 and
         # every other control routed through here, and ``str(OSError)`` appends the resolved
@@ -230,7 +274,14 @@ def load_packaged_schema(filename: str) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(raw))
 
 
-_DOCKERFILE_NAME_RE = re.compile(r"^[Dd]ockerfile(?:[.\-][\w.\-]+)?$|^[\w.\-]+\.[Dd]ockerfile$")
+#: `Containerfile` is the OCI-neutral spelling Podman and Buildah write by default, and the
+#: control catalogue already declares `**/Containerfile` as an applicability trigger. Discovery
+#: did not look for it, so ten controls answered "No Dockerfile detected" at confidence high
+#: about a repository whose only build file was one, and the gate went green over an unpinned
+#: base image.
+_DOCKERFILE_NAME_RE = re.compile(
+    r"^(?:[Dd]ocker|[Cc]ontainer)file(?:[.\-][\w.\-]+)?$|^[\w.\-]+\.(?:[Dd]ocker|[Cc]ontainer)file$"
+)
 _DOCKERFILE_NON_DOCKER_EXTS = frozenset(
     {
         "bak",
@@ -253,10 +304,11 @@ _DOCKERFILE_NON_DOCKER_EXTS = frozenset(
 
 
 def _looks_like_dockerfile(name: str) -> bool:
-    """Return True when *name* matches a Dockerfile variant we should evaluate.
+    """Return True when *name* matches a container build file we should evaluate.
 
     Accepts ``Dockerfile``, ``dockerfile``, ``Dockerfile.<suffix>``,
-    ``Dockerfile-<suffix>``, ``<name>.Dockerfile`` and ``<name>.dockerfile``
+    ``Dockerfile-<suffix>``, ``<name>.Dockerfile``, ``<name>.dockerfile``, and every one of
+    those spelled ``Containerfile`` instead
     while excluding obvious docs/lockfile siblings such as ``Dockerfile.md``
     or ``Dockerfile.example`` to avoid false negatives caused by parsing
     non-Docker content.
@@ -333,7 +385,12 @@ def strip_dockerfile_comments(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def find_dockerfiles(repo: Path, *, limit: int = 20) -> list[Path]:
+#: How many Dockerfiles a single evaluation reads. The walk that finds them is already
+#: exhaustive, so this bounds reads, not discovery.
+DOCKERFILE_SCAN_LIMIT = 20
+
+
+def find_dockerfiles(repo: Path, *, limit: int = DOCKERFILE_SCAN_LIMIT) -> list[Path]:
     """Return up to *limit* Dockerfile candidates under *repo*.
 
     Covers canonical and variant naming patterns (``Dockerfile``,
@@ -342,12 +399,25 @@ def find_dockerfiles(repo: Path, *, limit: int = 20) -> list[Path]:
     (Windows, macOS) do not count the same file twice.
     """
 
+    return find_dockerfiles_capped(repo, limit=limit)[0]
+
+
+def find_dockerfiles_capped(repo: Path, *, limit: int = DOCKERFILE_SCAN_LIMIT) -> tuple[list[Path], bool]:
+    """As :func:`find_dockerfiles`, plus whether *limit* stopped the search early.
+
+    A caller that makes a claim about every Dockerfile in the repository needs to know when
+    the list it was handed is not every Dockerfile. CONT-IMAGE-001 answered "all base images
+    are digest-pinned" over the first 20 of 26, and the 26th was the unpinned one.
+
+    Costs one extra step of the generator, which is one ``is_file()`` at most.
+    """
+
     results: list[Path] = []
     for candidate in _iter_accepted_dockerfiles(repo):
-        results.append(candidate)
         if len(results) >= limit:
-            break
-    return results
+            return results, True
+        results.append(candidate)
+    return results, False
 
 
 def _iter_accepted_dockerfiles(repo: Path) -> Iterator[Path]:
@@ -355,7 +425,16 @@ def _iter_accepted_dockerfiles(repo: Path) -> Iterator[Path]:
 
     seen: set[Path] = set()
     try:
-        for pattern in ("Dockerfile*", "dockerfile*", "*.Dockerfile", "*.dockerfile"):
+        for pattern in (
+            "Dockerfile*",
+            "dockerfile*",
+            "*.Dockerfile",
+            "*.dockerfile",
+            "Containerfile*",
+            "containerfile*",
+            "*.Containerfile",
+            "*.containerfile",
+        ):
             for candidate in sorted(repo.rglob(pattern)):
                 if _accept_dockerfile_candidate(candidate, seen):
                     yield candidate

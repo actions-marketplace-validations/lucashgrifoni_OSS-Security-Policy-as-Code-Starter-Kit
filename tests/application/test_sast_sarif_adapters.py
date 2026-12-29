@@ -172,11 +172,11 @@ def test_adapter_fail_on_error_finding(fn, filename, name, tmp_path: Path) -> No
 
 @pytest.mark.parametrize(
     "fn, filename, name",
-    [a for a in _ADAPTERS if a[0] is not eval_sast_gitleaks_069],
+    [a for a in _ADAPTERS if a[0] in (eval_sast_zizmor_066, eval_sast_poutine_067)],
     ids=lambda x: getattr(x, "__name__", str(x)),
 )
-def test_non_gitleaks_adapters_pass_on_warnings_only(fn, filename, name, tmp_path: Path) -> None:
-    """zizmor / poutine / OSV pass on warning-only output (fail_on_warning=False)."""
+def test_zizmor_and_poutine_pass_on_warnings_only(fn, filename, name, tmp_path: Path) -> None:
+    """zizmor / poutine pass on warning-only output (fail_on_warning=False)."""
     _write_sarif(tmp_path, filename, _sarif(warnings=3))
     out = fn(_ctx(tmp_path))
     assert out.status == ControlStatus.PASS
@@ -196,6 +196,122 @@ def test_adapter_manual_review_on_malformed_sarif(fn, filename, name, tmp_path: 
     (sast_dir / filename).write_text("{not valid", encoding="utf-8")
     out = fn(_ctx(tmp_path))
     assert out.status == ControlStatus.MANUAL_REVIEW_REQUIRED
+
+
+# --- Files that do not hold the results of a scan ---------------------------
+
+_NOT_THE_RESULTS_OF_A_SCAN = {
+    "only a declared schema": {"$schema": "https://example.test/sarif-schema-2.1.0.json"},
+    "null runs": {"runs": None},
+    "no runs": {"runs": []},
+    "a run that is not an object": {"runs": ["x"]},
+    "a run without results": {"runs": [{"tool": {"driver": {"name": "scanner"}}}]},
+    "results that are not a list": {"runs": [{"results": {"a": {"level": "error"}}}]},
+    "a result that is not an object": {"runs": [{"results": ["x"]}]},
+    "a clean run beside one without results": {"runs": [{"results": []}, {"tool": {}}]},
+}
+
+
+@pytest.mark.parametrize("payload", list(_NOT_THE_RESULTS_OF_A_SCAN.values()), ids=[*_NOT_THE_RESULTS_OF_A_SCAN])
+@pytest.mark.parametrize("fn, filename, name", _ADAPTERS, ids=lambda x: getattr(x, "__name__", str(x)))
+def test_adapter_asks_a_human_without_the_results_of_a_scan(fn, filename, name, payload, tmp_path: Path) -> None:
+    _write_sarif(tmp_path, filename, payload)
+    out = fn(_ctx(tmp_path))
+    assert out.status == ControlStatus.MANUAL_REVIEW_REQUIRED
+    assert name in out.reason
+
+
+@pytest.mark.parametrize("fn, filename, name", _ADAPTERS, ids=lambda x: getattr(x, "__name__", str(x)))
+def test_adapter_passes_on_null_results(fn, filename, name, tmp_path: Path) -> None:
+    """gitleaks 8.0 and 8.2 write ``null`` for a clean scan, where later versions write ``[]``."""
+    _write_sarif(tmp_path, filename, {"runs": [{"results": None}]})
+    assert fn(_ctx(tmp_path)).status == ControlStatus.PASS
+
+
+@pytest.mark.parametrize("fn, filename, name", _ADAPTERS, ids=lambda x: getattr(x, "__name__", str(x)))
+def test_adapter_fails_on_an_error_beside_a_run_without_results(fn, filename, name, tmp_path: Path) -> None:
+    _write_sarif(tmp_path, filename, {"runs": [{"tool": {}}, *_sarif(errors=1)["runs"]]})
+    assert fn(_ctx(tmp_path)).status == ControlStatus.FAIL
+
+
+@pytest.mark.parametrize("fn, filename, name", _ADAPTERS, ids=lambda x: getattr(x, "__name__", str(x)))
+def test_a_warning_does_not_vouch_for_a_run_without_results(fn, filename, name, tmp_path: Path) -> None:
+    """A warning blocks only gitleaks; for the others the unread run still needs a human."""
+    _write_sarif(tmp_path, filename, {"runs": [{"tool": {}}, *_sarif(warnings=1)["runs"]]})
+    expected = ControlStatus.FAIL if name == "gitleaks" else ControlStatus.MANUAL_REVIEW_REQUIRED
+    assert fn(_ctx(tmp_path)).status == expected
+
+
+@pytest.mark.parametrize("fn, filename, name", _ADAPTERS, ids=lambda x: getattr(x, "__name__", str(x)))
+def test_adapter_reads_a_file_with_a_byte_order_mark(fn, filename, name, tmp_path: Path) -> None:
+    _write_sarif(tmp_path, filename, {}).write_text(json.dumps(_sarif()), encoding="utf-8-sig")
+    assert fn(_ctx(tmp_path)).status == ControlStatus.PASS
+
+
+@pytest.mark.parametrize("fn, filename, name", _ADAPTERS, ids=lambda x: getattr(x, "__name__", str(x)))
+def test_adapter_asks_a_human_about_an_integer_too_long_to_parse(fn, filename, name, tmp_path: Path) -> None:
+    _write_sarif(tmp_path, filename, {}).write_text('{"runs": [], "x": ' + "9" * 5_000 + "}", encoding="utf-8")
+    assert fn(_ctx(tmp_path)).status == ControlStatus.MANUAL_REVIEW_REQUIRED
+
+
+# --- OSV-Scanner: every finding is a warning, the score is on the rule -------
+
+
+def _osv(*scores: object, result: dict | None = None) -> dict:
+    """The shape OSV-Scanner writes: one rule and one ``warning`` per vulnerability, ``None`` for no score."""
+
+    ids = [f"GHSA-{i}" for i in range(len(scores))]
+    rules = [
+        {"id": i} if s is None else {"id": i, "properties": {"security-severity": s}}
+        for i, s in zip(ids, scores, strict=True)
+    ]
+    results = [{"ruleId": i, "level": "warning", "message": {"text": "x"}, **(result or {})} for i in ids]
+    return {"runs": [{"tool": {"driver": {"name": "osv-scanner", "rules": rules}}, "results": results}]}
+
+
+@pytest.mark.parametrize("scores", [("7",), ("9.8",), (10,), ("3.1", "7.5"), (None, "7.5")])
+def test_osv_fails_on_a_score_of_seven_or_more(scores, tmp_path: Path) -> None:
+    _write_sarif(tmp_path, "osv-scanner.sarif.json", _osv(*scores))
+    out = eval_sast_osv_068(_ctx(tmp_path))
+    assert out.status == ControlStatus.FAIL
+    assert f"GHSA-{len(scores) - 1}" in out.reason
+    assert "GHSA-0" not in out.reason or len(scores) == 1
+
+
+@pytest.mark.parametrize("scores", [(None,), ("6.9", None), ("high",), ("NaN",), ({"a": 1},)])
+def test_osv_asks_a_human_about_a_vulnerability_without_a_score(scores, tmp_path: Path) -> None:
+    _write_sarif(tmp_path, "osv-scanner.sarif.json", _osv(*scores))
+    out = eval_sast_osv_068(_ctx(tmp_path))
+    assert out.status == ControlStatus.MANUAL_REVIEW_REQUIRED
+    assert f"GHSA-{len(scores) - 1}" in out.reason
+
+
+def test_osv_passes_below_seven_and_says_how_many(tmp_path: Path) -> None:
+    _write_sarif(tmp_path, "osv-scanner.sarif.json", _osv("6.9", "0"))
+    out = eval_sast_osv_068(_ctx(tmp_path))
+    assert out.status == ControlStatus.PASS
+    assert "2 vulnerability ID(s)" in out.reason
+
+
+@pytest.mark.parametrize("key", ["cvss_score", "security-severity"])
+def test_osv_reads_a_score_an_enrichment_step_put_on_the_result(key: str, tmp_path: Path) -> None:
+    _write_sarif(tmp_path, "osv-scanner.sarif.json", _osv(None, result={"properties": {key: 9.8}}))
+    assert eval_sast_osv_068(_ctx(tmp_path)).status == ControlStatus.FAIL
+
+
+@pytest.mark.parametrize("driver", [{}, {"rules": "x"}, {"rules": ["x", {"properties": {}}]}])
+def test_osv_asks_a_human_when_the_rules_cannot_be_read(driver: dict, tmp_path: Path) -> None:
+    doc = {"runs": [{"tool": {"driver": driver}, "results": [{"level": "warning"}]}]}
+    _write_sarif(tmp_path, "osv-scanner.sarif.json", doc)
+    assert eval_sast_osv_068(_ctx(tmp_path)).status == ControlStatus.MANUAL_REVIEW_REQUIRED
+
+
+def test_osv_names_five_vulnerabilities_and_counts_the_rest(tmp_path: Path) -> None:
+    _write_sarif(tmp_path, "osv-scanner.sarif.json", _osv(*["9.8"] * 7))
+    reason = eval_sast_osv_068(_ctx(tmp_path)).reason
+    assert "GHSA-4" in reason
+    assert "GHSA-5" not in reason
+    assert "and 2 more" in reason
 
 
 # --- O-11: zizmor severity-properties extension -----------------------------
@@ -281,6 +397,12 @@ def test_zizmor_adapter_surfaces_severity_properties_in_reason(tmp_path: Path) -
     # Zero buckets are suppressed.
     assert "informational=" not in out.reason
     assert "unknown=" not in out.reason
+
+
+def test_zizmor_severity_properties_survive_a_byte_order_mark(tmp_path: Path) -> None:
+    target = _write_sarif(tmp_path, "zizmor.sarif.json", {})
+    target.write_text(_FIXTURE_ZIZMOR_PROPS.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    assert "critical=1" in eval_sast_zizmor_066(_ctx(tmp_path)).reason
 
 
 def test_zizmor_adapter_omits_severity_block_when_no_properties(tmp_path: Path) -> None:

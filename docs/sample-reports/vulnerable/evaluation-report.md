@@ -1,7 +1,7 @@
 # OSS Policy Kit - evaluation report
 
 - **Generated (UTC)**: `2026-08-06T00:00:00+00:00`
-- **Kit version**: `10.0.19`
+- **Kit version**: `10.0.49`
 - **Target**: `vulnerable-repo`
 - **Profile**: `github-level-1` - GitHub OSS starter baseline (level 1)
 
@@ -53,18 +53,18 @@ This evaluation only observes what is visible in a local clone (plus optional ev
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `GOV-SEC-001` | governance | stable | `deterministic` | `fail` | high | SECURITY.md not found at repository root. | Add SECURITY.md describing supported versions and how to report vulnerabilities. |  |
 | `GOV-CON-002` | governance | stable | `deterministic` | `fail` | high | CONTRIBUTING guide not found. | Add CONTRIBUTING.md with workflow, review expectations, and security notes. |  |
-| `GOV-COWN-003` | governance | stable | `deterministic` | `fail` | high | CODEOWNERS not found at .github/CODEOWNERS or repository root. | Add CODEOWNERS to route reviews for sensitive areas. |  |
+| `GOV-COWN-003` | governance | stable | `deterministic` | `fail` | high | CODEOWNERS not found at .github/CODEOWNERS, the repository root, or docs/CODEOWNERS. | Add CODEOWNERS to route reviews for sensitive areas. |  |
 | `GOV-LIC-004` | governance | stable | `deterministic` | `fail` | high | No LICENSE file detected at repository root. | Add a LICENSE file consistent with your SPDX identifier. |  |
 | `CI-WF-005` | ci_cd | stable | `deterministic` | `pass` | high | Found 1 workflow file(s). | Keep CI workflows minimal, pinned, and least-privilege. |  |
 | `CI-PERM-006` | ci_cd | stable | `deterministic` | `fail` | medium | Workflows missing top-level permissions: unsafe.yml | Declare top-level `permissions:` with the narrowest scope required. |  |
 | `CI-DANGER-007` | ci_cd | stable | `deterministic` | `fail` | medium | pull_request_target detected in: unsafe.yml | Remove pull_request_target or restrict to audited, minimal patterns; prefer pull_request. |  |
-| `CI-PIN-008` | supply_chain | stable | `deterministic` | `fail` | medium | Mutable action references (tags/branches) detected. | Pin actions to immutable SHAs (40-char commit) from trusted repos. |  |
+| `CI-PIN-008` | supply_chain | stable | `deterministic` | `fail` | medium | 1 mutable action reference(s) (tags/branches) detected across 1 workflow file(s). | Pin actions to immutable SHAs (40-char commit) from trusted repos. |  |
 | `CI-LEAST-009` | ci_cd | stable | `signal` | `pass` | medium | No obviously over-broad workflow permissions detected. | Review permissions when adding publishing or release jobs. |  |
 | `SEC-CODEQL-010` | vulnerability_management | stable | `signal` | `fail` | medium | No CodeQL (or equivalent) signal in local workflows. | Add GitHub CodeQL workflow or equivalent SAST in CI. |  |
 | `SEC-DEPREV-011` | supply_chain | stable | `deterministic` | `fail` | medium | No dependency-review-action detected in workflows. | Add GitHub Dependency Review to pull request workflows. |  |
 | `REL-CHANGE-012` | release | stable | `deterministic` | `fail` | high | No CHANGELOG-style file detected. | Add CHANGELOG.md and reference it from releases. |  |
 | `GOV-DISC-013` | governance | stable | `signal` | `fail` | high | Disclosure reporting mechanism not implemented (SECURITY.md missing at repository root). | Add SECURITY.md with a clear reporting channel (email or form). |  |
-| `GOV-WAIV-014` | governance | stable | `deterministic` | `manual-review-required` | medium | No versioned waiver policy file found in repository. If waivers are not applicable, create a waivers/ directory with a documented policy statement or use an empty waivers file. | Create waivers/policy.yaml or waivers/README.md documenting the waiver governance approach. |  |
+| `GOV-WAIV-014` | governance | stable | `deterministic` | `manual-review-required` | medium | No versioned waivers file found in repository. This control reads `waivers.yaml`, `waivers.yml`, `waivers/waivers.yaml` and `.oss-policy-kit/waivers.yaml`. | Commit `waivers.yaml` holding `waivers: []` when no waiver is active (`oss-policy-kit init --with-waivers` writes one), or keep the file at `waivers.yml`, `waivers/waivers.yaml` or `.oss-policy-kit/waivers.yaml`. |  |
 
 ## Detail
 
@@ -95,7 +95,7 @@ This evaluation only observes what is visible in a local clone (plus optional ev
 - **Assurance**: `deterministic`
 - **Evidence collection method**: `static`
 - **Confidence**: high
-- **Reason**: CODEOWNERS not found at .github/CODEOWNERS or repository root.
+- **Reason**: CODEOWNERS not found at .github/CODEOWNERS, the repository root, or docs/CODEOWNERS.
 - **Remediation**: Add CODEOWNERS to route reviews for sensitive areas.
 
 ### `GOV-LIC-004` - LICENSE file present
@@ -151,7 +151,7 @@ This evaluation only observes what is visible in a local clone (plus optional ev
 - **Assurance**: `deterministic`
 - **Evidence collection method**: `static`
 - **Confidence**: medium
-- **Reason**: Mutable action references (tags/branches) detected.
+- **Reason**: 1 mutable action reference(s) (tags/branches) detected across 1 workflow file(s).
 - **Remediation**: Pin actions to immutable SHAs (40-char commit) from trusted repos.
 - **Evidence**:
   - `unsafe.yml: actions/checkout@v4`
@@ -213,5 +213,5 @@ This evaluation only observes what is visible in a local clone (plus optional ev
 - **Assurance**: `deterministic`
 - **Evidence collection method**: `static`
 - **Confidence**: medium
-- **Reason**: No versioned waiver policy file found in repository. If waivers are not applicable, create a waivers/ directory with a documented policy statement or use an empty waivers file.
-- **Remediation**: Create waivers/policy.yaml or waivers/README.md documenting the waiver governance approach.
+- **Reason**: No versioned waivers file found in repository. This control reads `waivers.yaml`, `waivers.yml`, `waivers/waivers.yaml` and `.oss-policy-kit/waivers.yaml`.
+- **Remediation**: Commit `waivers.yaml` holding `waivers: []` when no waiver is active (`oss-policy-kit init --with-waivers` writes one), or keep the file at `waivers.yml`, `waivers/waivers.yaml` or `.oss-policy-kit/waivers.yaml`.

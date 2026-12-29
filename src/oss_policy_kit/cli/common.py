@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 import textwrap
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from oss_policy_kit.application.input_limits import (
     MAX_EVIDENCE_BYTES,
     bad_input_detail,
     is_bad_input,
+    long_path_note,
     oversize_reason,
 )
 from oss_policy_kit.application.insights_evidence import load_insights_evidence
@@ -40,6 +42,33 @@ from oss_policy_kit.application.waivers import parse_waivers_file
 from oss_policy_kit.cli import terminal_ui
 from oss_policy_kit.cli.help_text import ROOT_CLI_EPILOG
 from oss_policy_kit.domain.errors import InvalidInputError, OssPolicyKitError
+
+
+def non_empty_path(value: Any) -> Path:
+    """Parse a path option, refusing an empty or whitespace-only value.
+
+    `Path("")` is `Path(".")`, so by the time a command body sees `output_dir` an empty
+    `--output-dir` is indistinguishable from a `--output-dir .` the user typed deliberately.
+    The value has to be judged before the conversion, and `Option.callback` runs after it,
+    so the option's `parser=` is the hook that still has the raw string.
+
+    Not passing the flag and passing it empty are different things. The first takes the
+    documented default; the second wrote the reports into the working directory and said
+    nothing, which in CI means into the repository being scanned. `--output-dir .` remains
+    the way to ask for that on purpose.
+
+    This was a `ParamType` subclass passed through `click_type=` until typer 0.29.0 removed
+    both `typer._click.types` and `click_type`. `parser=` exists across the whole supported
+    range, so one definition serves every typer the kit accepts. The default (`Path("out")`)
+    also passes through here, which is why only a `str` is checked.
+    """
+
+    if isinstance(value, str) and not value.strip():
+        raise typer.BadParameter(
+            "was given an empty value. Pass a directory, or omit the flag for the "
+            "default; `--output-dir .` writes into the current directory."
+        )
+    return Path(value)
 
 
 class OssPolicyKitTyperGroup(TyperGroup):
@@ -86,9 +115,9 @@ app = typer.Typer(
     help=(
         "Evaluate a local repository clone against bundled OSS security profiles.\n\n"
         "Preferred usage:\n"
-        "  python -m oss_policy_kit evaluate --target <repo> --profile <profile>\n\n"
+        "  python -P -m oss_policy_kit evaluate --target <repo> --profile <profile>\n\n"
         "Compatibility usage:\n"
-        "  python -m oss_policy_kit --target <repo> --profile <profile>"
+        "  python -P -m oss_policy_kit --target <repo> --profile <profile>"
     ),
     epilog=ROOT_CLI_EPILOG,
 )
@@ -192,14 +221,18 @@ def exit_for_unexpected(exc: BaseException) -> NoReturn:
     """
 
     if is_bad_input(exc):
-        stderr_console().print(f"[red]Error:[/red] input could not be read: {markup_safe(bad_input_detail(exc))}")
+        # `bad_input_detail` is a clause that already says what went wrong ("it could not be
+        # read (Permission denied)", "it is invalid YAML (...)"), so the prefix names the
+        # class and nothing else. It said "input could not be read:" and printed the
+        # same verb twice for every unreadable file.
+        stderr_console().print(f"[red]Error:[/red] bad input: {markup_safe(bad_input_detail(exc))}")
         raise typer.Exit(code=2) from exc
     stderr_console().print(f"[red]Unexpected error:[/red] {markup_safe(exc)}")
     raise typer.Exit(code=3) from exc
 
 
 def write_stdout_text(text: str) -> None:
-    """Write *text* to stdout; fall back to UTF-8 bytes when the console codepage cannot encode symbols.
+    """Write *text* to stdout, tolerating a console that cannot encode it or a stdout that is gone.
 
     Goes through ``redact_home`` for the same reason the Rich console does: this is the
     other way text reaches the operator, and it is the one the ``scan-*`` commands use --
@@ -207,15 +240,7 @@ def write_stdout_text(text: str) -> None:
     successful run. A boundary that covers one of two exits is not a boundary.
     """
 
-    text = terminal_ui.redact_home(text)
-    try:
-        sys.stdout.write(text)
-    except UnicodeEncodeError:
-        buf = getattr(sys.stdout, "buffer", None)
-        if buf is None:
-            raise
-        buf.write(text.encode("utf-8", errors="replace"))
-        buf.flush()
+    terminal_ui.write_to_stdout(terminal_ui.redact_home(text))
 
 
 def write_stderr_text(text: str) -> None:
@@ -731,6 +756,11 @@ def _announce_gate_policy_from_config(fail_on: str, config_name: str) -> None:
     )
 
 
+# Bundled profile ids are directory names under <kit>/profiles: letters, digits, dots,
+# underscores, and hyphens. No separator, so a config value cannot name a path.
+_CONFIG_PROFILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
 def _config_profile_ref(raw: str, repo_root: Path) -> str:
     """Anchor a relative profile FILE named by the target's config to the target.
 
@@ -741,13 +771,17 @@ def _config_profile_ref(raw: str, repo_root: Path) -> str:
     with a ``perfil.yaml`` in each place, the operator's file was loaded and the verdict computed
     from a profile the target never named. Same defect ``output_dir`` had, same half fixed.
 
-    Two values pass through untouched, each for its own reason:
+    A bundled id (``github-level-1``) has no YAML suffix, and must stay an id rather than
+    becoming a filename looked up inside the repository. This is the only thing keeping bundled
+    ids working, so it is load-bearing rather than merely defensive. It must also BE an id: the
+    loader joins it into ``<kit>/profiles/<id>/profile.yaml``, so a value such as
+    ``../../elsewhere`` walked out of the kit and loaded whatever ``profile.yaml`` sat there.
 
-    - a bundled id (``github-level-1``) has no YAML suffix, and must stay an id rather than
-      becoming a filename looked up inside the repository. This is the only thing keeping bundled
-      ids working, so it is load-bearing rather than merely defensive;
-    - an absolute path is left to PATH-01b, the open question of whether a repository nobody
-      audited may point the kit outside itself -- not something to settle in a path helper.
+    The config lives in the repository under evaluation, which may not be the operator's, so a
+    profile FILE it names has to be inside that repository, absolute or relative. Decided on
+    2026-10-07 with the same reasoning as PATH-01b for ``output_dir`` (see
+    :func:`_config_output_dir`): a profile from anywhere else is the operator's choice, made with
+    ``--profile``.
 
     A third guard was written here and then removed, recorded because the reasoning was wrong
     rather than merely unnecessary. It passed the raw value through when the anchored file did not
@@ -759,9 +793,21 @@ def _config_profile_ref(raw: str, repo_root: Path) -> str:
     """
 
     candidate = Path(raw)
-    if candidate.is_absolute() or candidate.suffix.lower() not in {".yaml", ".yml"}:
+    if candidate.suffix.lower() not in {".yaml", ".yml"}:
+        if not _CONFIG_PROFILE_ID.fullmatch(raw):
+            raise InvalidInputError(
+                "profile in oss-policy-kit.yaml must be a bundled profile id or a YAML profile file "
+                "inside the repository. To use a profile from elsewhere, pass --profile.",
+            )
         return raw
-    return str(repo_root / candidate)
+    anchored = candidate if candidate.is_absolute() else repo_root / candidate
+    if not anchored.resolve().is_relative_to(repo_root.resolve()):
+        raise InvalidInputError(
+            "profile in oss-policy-kit.yaml points to a file outside the repository. The config "
+            "lives in the repository being scanned, so it can only name a profile inside it or a "
+            "bundled profile id; to use a profile file from elsewhere, pass --profile.",
+        )
+    return str(anchored)
 
 
 def _config_output_dir(raw: str, repo_root: Path) -> Path:
@@ -773,15 +819,23 @@ def _config_output_dir(raw: str, repo_root: Path) -> Path:
     beside the operator's other projects -- nowhere near the repository being scanned, and
     dependent on where the operator happened to stand -- and exited 0.
 
-    An ABSOLUTE value is left alone. `init` writes this file for the adopter's own repository and
-    `test_config_output_dir_used_when_flag_omitted` pins that an absolute path outside the repo is
-    honoured, which is a legitimate "put my reports in the shared folder" flow. Whether a config
-    should be allowed to point outside AT ALL when the repository is untrusted is a product
-    decision, not one to make inside a path helper -- recorded as PATH-01b.
+    The same file is what an operator scans when the repository is not theirs -- a fork, a PR
+    branch, a vendor drop -- so it does not get to choose a destination outside the repository
+    either. PATH-01b asked whether an ABSOLUTE value should still be honoured for the "put my
+    reports in a shared folder" flow; decided on 2026-10-06: no. That flow belongs to
+    ``--output-dir``, which is the operator speaking. An absolute path that lands inside the
+    repository is still accepted, because it names the same place a relative one would.
     """
 
     candidate = Path(raw)
-    return candidate if candidate.is_absolute() else (repo_root / candidate)
+    anchored = candidate if candidate.is_absolute() else repo_root / candidate
+    if not anchored.resolve().is_relative_to(repo_root.resolve()):
+        raise InvalidInputError(
+            "output_dir in oss-policy-kit.yaml points outside the repository. The config lives in "
+            "the repository being scanned, so it can only name a directory inside it; to write "
+            "the reports elsewhere, pass --output-dir.",
+        )
+    return anchored
 
 
 def _resolve_eval_settings(req: EvaluateRequest, repo_root: Path) -> _EffectiveEvalSettings:
@@ -895,7 +949,10 @@ def _write_eval_reports(  # type: ignore[no-untyped-def]
     try:
         return write_reports(report, out, include_absolute_path=req.include_absolute_path, extensions=extensions)
     except OSError as exc:
-        raise InvalidInputError(f"Cannot write to --output-dir '{req.output_dir}': {exc.strerror or exc}") from exc
+        raise InvalidInputError(
+            f"Cannot write to --output-dir '{req.output_dir}': {exc.strerror or exc}"
+            f"{long_path_note(exc.filename or out, winerror=getattr(exc, 'winerror', None))}"
+        ) from exc
 
 
 def _output_child_display(out_display: str, path: Path) -> str:
@@ -917,7 +974,10 @@ def _maybe_write_sarif(report, req: EvaluateRequest, out: Path, out_display: str
         # read-only location) is a usage error, not an internal crash. Map it to
         # exit 2 and echo only exc.strerror so the absolute path / username is
         # never leaked (M-002), matching the report write in _write_eval_reports.
-        raise InvalidInputError(f"Cannot write --sarif-output: {exc.strerror or 'filesystem error'}") from exc
+        raise InvalidInputError(
+            f"Cannot write --sarif-output: {exc.strerror or 'filesystem error'}"
+            f"{long_path_note(exc.filename or sarif_path, winerror=getattr(exc, 'winerror', None))}"
+        ) from exc
     if not req.summary_only and req.output_format != "json":
         # Composed from the two pieces the user typed, so a relative --output-dir and a
         # relative --sarif-output come back as the same relative path they went in as.

@@ -2,10 +2,6 @@
 
 Use this page as the documentation entry point for the OSS Security Policy as Code Starter Kit.
 
-Public project site:
-
-- [GitHub Pages site](https://lucashgrifoni.github.io/OSS-Security-Policy-as-Code-Starter-Kit/)
-
 Repository entry points:
 
 - [README.md](../README.md) - product overview, install paths, CLI contract, result interpretation
@@ -41,6 +37,7 @@ Repository entry points:
 - [release-readiness.md](release-readiness.md) - release gate, public launch checks, patch release routine, and repository operations
 - [secret-leak-response.md](secret-leak-response.md) - runbook for handling credentials or other sensitive values committed to a repository
 - [dev-environment.md](dev-environment.md) - local development setup, test loop, lint/type-check, and cache cleanup
+- [performance-and-capacity.md](performance-and-capacity.md) - measured cost per command and repository size, the single-large-file limit, and proposed headroom
 - [testing-strategy.md](testing-strategy.md) - test layers (unit, application, integration, infrastructure, cli, property, contract), how to run each, and the coverage/complexity gates
 
 ## Reference
@@ -50,6 +47,7 @@ Repository entry points:
 - [collector-parity.md](collector-parity.md) - what each platform collector retrieves today (GitHub vs Azure vs AWS) and what intentionally stays self-attested
 - [framework-alignment.md](framework-alignment.md) - master cross-framework mapping (Scorecard, OSPS, OWASP CICD Top 10, SLSA v1.0, NIST SSDF, S2C2F, CIS SSCS, AWS Well-Architected, Azure DevOps Security)
 - [policy-data-lifecycle.md](policy-data-lifecycle.md) - lifecycle states for controls and profiles
+- [decisions/](decisions/README.md) - 45 architecture decision records: what was decided, what was rejected, and what it cost
 
 ## Migration guides
 

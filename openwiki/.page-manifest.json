@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "pages": {
+    "/openwiki/architecture/evaluation-flow.md": {
+      "pageVersion": "sha256:795adcd9eb1562da614d7817d1a18b709f13e0a124513d3e0401a17af88bfb8b",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/architecture/extensions-and-policy-export.md": {
+      "pageVersion": "sha256:1ed9bd50f75f9361578a6003ee05ca35c2e34ebcc6ce534d11c8952fcfd9bf41",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/concepts/evidence-and-assurance.md": {
+      "pageVersion": "sha256:6bd7da1c5453b7bd4ec93f1d9fe1ea5ac21a7052a54015a84bee69f53fad1709",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/concepts/profiles-and-waivers.md": {
+      "pageVersion": "sha256:61518b484cba67906040d571268b3a9b2b20ee66df489db097ef412fff12ef8f",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/integrations/collectors-and-scanners.md": {
+      "pageVersion": "sha256:d32821666f50df914dfb8a8987ccedd9abd9a0c6ca6e11d925275ac93db06040",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/operations/testing-and-maintenance.md": {
+      "pageVersion": "sha256:0e8c7df64cff875132dd219d412a9055316d1c0c44add132089c16c04fcfd913",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/quickstart.md": {
+      "pageVersion": "sha256:03d8cc0d9f82121889a76303f652393fb4b0f3184aace349b5a4f17b7dcc8804",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/workflows/cli-and-ci.md": {
+      "pageVersion": "sha256:452d8330d5569927fd4f2f629326effa3e2314493b759a06c648aade747d248d",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    },
+    "/openwiki/workflows/findings-and-supply-chain.md": {
+      "pageVersion": "sha256:3479a612e79ab21142e53f67cd83dd9c341ef937ed22dedce4a4ef0c074d19c4",
+      "completedBy": "codex",
+      "completedRunId": "e459c46c-3334-4830-8642-95433b7ae9a2",
+      "gitHead": "263130c4ea1f07497192af79093dc04e74d57774",
+      "sourceFingerprint": "sha256:595ea6dc439ce0ef51760db4c71799608c7d9665a19196a0330edf4af30e3ab2"
+    }
+  }
+}

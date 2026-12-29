@@ -1,6 +1,6 @@
 # Evidence export (`export-evidence`)
 
-> **Available since v6.0.0; the `chainloop` format is experimental.** The `export-evidence` subcommand and its Chainloop format renderer shipped in v6.0.0. The `chainloop` format is **experimental** — its output may change within the v6.x line if the Chainloop ingest spec evolves. See ADR-012 for the experimental-label rationale.
+> **Available since v6.0.0; the `chainloop` format is still experimental.** The `export-evidence` subcommand and its Chainloop format renderer shipped in v6.0.0 and the `chainloop` format has carried the **experimental** label ever since, through the v10.x line: its output may change in any minor release if the Chainloop ingest spec evolves. Pin the exact kit version before a pipeline depends on that shape. See ADR-012 for the experimental-label rationale.
 
 This page is the third in the emit-only subcommand family alongside [`vex-emission.md`](vex-emission.md) (`emit-vex`) and [`insights-emission.md`](insights-emission.md) (`emit-insights`). The architectural pattern is the same: a dedicated subcommand re-projects existing evaluator outputs into a stable external format without adding new controls to the catalog.
 
@@ -48,10 +48,10 @@ Planned for a future release (not yet shipped):
 Chainloop's ingest spec is pre-1.0 and has changed twice since 2024. ADR-012 documents the design tension. The contract from the kit's side:
 
 - The **subcommand surface** (`export-evidence`, `--format`, `--output`, `--target`) is stable.
-- The **output shape for `--format chainloop`** may change in v6.0.x if Chainloop maintainers revise their spec. The CHANGELOG will call out any change.
-- Promotion to **stable** depends on adopter feedback and Chainloop spec stability; no v6.x promotion date is committed.
+- The **output shape for `--format chainloop`** may change in any patch release if Chainloop maintainers revise their spec. The CHANGELOG will call out any change.
+- Promotion to **stable** depends on adopter feedback and Chainloop spec stability; no promotion date is committed.
 
-Adopters running `export-evidence --format chainloop` in production should pin the kit version explicitly and read the CHANGELOG before upgrading inside the v6.x line.
+Adopters running `export-evidence --format chainloop` in production should pin the kit version explicitly and read the CHANGELOG before upgrading, including across patch releases.
 
 ## What `export-evidence` will not do
 

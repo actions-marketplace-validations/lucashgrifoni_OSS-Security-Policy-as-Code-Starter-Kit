@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 from oss_policy_kit.application.evaluators._shared import (
@@ -24,6 +25,7 @@ from oss_policy_kit.application.evaluators._shared import (
     Path,
     _audit_log_streaming_schema,
     _audit_stream_signal_match,
+    _codeowners_file,
     _detect_sbom_format_and_version,
     _digest_gate_outcome,
     _disclosure_policy_schema,
@@ -31,11 +33,12 @@ from oss_policy_kit.application.evaluators._shared import (
     _evidence_is_api_backed,
     _evidence_placeholder_outcome,
     _exists_ci_readme,
+    _file_named_any_case,
     _find_sbom_files,
     _gov_disc_013_private_reporting_signals,
     _has_build_instructions,
     _has_changelog,
-    _has_codeowners,
+    _has_content,
     _has_license,
     _has_placeholder_security_contact,
     _org_mfa_schema,
@@ -50,14 +53,21 @@ from oss_policy_kit.application.evaluators._shared import (
     _validate_bsi_tr_03183_v2_1,
     _validate_json_evidence,
     _verification_freshness_status,
-    _workflow_text,
+    capped_repo_text,
     checks_as_map,
     contextlib,
     has_placeholder_values,
     insights_self_attested_outcome,
     json,
+    load_yaml_file,
+    read_repo_text,
+    unread_candidates_outcome,
 )
-from oss_policy_kit.application.evaluators_common import strip_yaml_comments
+from oss_policy_kit.application.evaluators_common import (
+    capped_evidence_text,
+    oversized_evidence_outcome,
+    strip_yaml_comments,
+)
 from oss_policy_kit.application.input_limits import bad_input_detail
 from oss_policy_kit.domain.models import utc_now
 
@@ -66,10 +76,21 @@ _KIT_DIR = ".oss-policy-kit"
 _NO_ACTION_REQUIRED = "No action required."
 _NO_GH_WORKFLOWS_REASON = "No GitHub Actions workflows present."
 _WAIVERS_YAML = "waivers.yaml"
+_SBOM_EVIDENCE_NAMES = ("azure-sbom-artifact.json", "aws-sbom-artifact.json")
 
 
 def eval_gov_sec_001(ctx: EvalContext) -> EvalOutcome:
     text = _read_security(ctx.repo_root)
+    if text is not None and not text.strip():
+        # Found by the derived zero-byte sweep, not by a reviewer: `touch SECURITY.md` passed a
+        # control whose whole subject is whether a reporter can find out how to reach you.
+        return EvalOutcome(
+            status=ControlStatus.FAIL,
+            reason="SECURITY.md is present but empty, so it tells a reporter nothing.",
+            remediation="Describe supported versions and how to report a vulnerability privately.",
+            evidence_sources=[str((ctx.repo_root / "SECURITY.md").resolve())],
+            confidence="high",
+        )
     if text is not None:
         return EvalOutcome(
             status=ControlStatus.PASS,
@@ -88,9 +109,25 @@ def eval_gov_sec_001(ctx: EvalContext) -> EvalOutcome:
 
 
 def eval_gov_con_002(ctx: EvalContext) -> EvalOutcome:
-    for name in ("CONTRIBUTING.md", "CONTRIBUTING", "docs/CONTRIBUTING.md"):
-        p = ctx.repo_root / name
-        if p.is_file():
+    # Case-insensitive because GitHub says so: "Contributing guidelines filenames are not
+    # case sensitive." Matching exactly made this control disagree with the platform it
+    # audits AND with itself across filesystems -- `contributing.md` passed on Windows and
+    # failed on the Linux runner, for a repository GitHub is perfectly happy with.
+    for directory, name in (
+        (ctx.repo_root, "CONTRIBUTING.md"),
+        (ctx.repo_root, "CONTRIBUTING"),
+        (ctx.repo_root / "docs", "CONTRIBUTING.md"),
+    ):
+        p = _file_named_any_case(directory, name)
+        if p is not None and not _has_content(p):
+            return EvalOutcome(
+                status=ControlStatus.FAIL,
+                reason=f"`{p.name}` is present but empty, so it guides no contributor.",
+                remediation="Describe how to propose a change, run the tests, and report a security issue.",
+                evidence_sources=[str(p.resolve())],
+                confidence="high",
+            )
+        if p is not None:
             return EvalOutcome(
                 status=ControlStatus.PASS,
                 reason="Contributing guide present.",
@@ -107,19 +144,61 @@ def eval_gov_con_002(ctx: EvalContext) -> EvalOutcome:
     )
 
 
+def _codeowners_owner_rules(text: str) -> list[str]:
+    """Return the rules that actually name an owner, in file order.
+
+    `#` opens a comment anywhere on a line. A rule is a path pattern followed by at least one
+    owner -- `@user`, `@org/team`, or an email address. A pattern with no owner after it is
+    valid CODEOWNERS syntax that deliberately assigns *no* owner, so it does not count.
+    """
+
+    rules: list[str] = []
+    for line in text.splitlines():
+        body = line.split("#", 1)[0].strip()
+        if not body:
+            continue
+        tokens = body.split()
+        if len(tokens) >= 2 and any("@" in token for token in tokens[1:]):
+            rules.append(body)
+    return rules
+
+
 def eval_gov_cown_003(ctx: EvalContext) -> EvalOutcome:
-    if _has_codeowners(ctx.repo_root):
+    path = _codeowners_file(ctx.repo_root)
+    if path is None:
         return EvalOutcome(
-            status=ControlStatus.PASS,
-            reason="CODEOWNERS file present.",
-            remediation="Review CODEOWNERS coverage for critical paths.",
+            status=ControlStatus.FAIL,
+            reason="CODEOWNERS not found at .github/CODEOWNERS, the repository root, or docs/CODEOWNERS.",
+            remediation="Add CODEOWNERS to route reviews for sensitive areas.",
+            evidence_sources=[],
+            confidence="high",
+        )
+    try:
+        text = capped_repo_text(path)
+    except OSError:
+        return EvalOutcome(
+            status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+            reason="A CODEOWNERS file is present but could not be read, so its ownership rules are unknown.",
+            remediation="Check the permissions on CODEOWNERS, then re-run.",
+            evidence_sources=[],
+            confidence="low",
+        )
+    rules = _codeowners_owner_rules(text)
+    if not rules:
+        return EvalOutcome(
+            status=ControlStatus.FAIL,
+            reason=(
+                "CODEOWNERS is present but no rule names an owner, so no reviewer is ever "
+                "requested and a branch rule requiring review from Code Owners has none to require."
+            ),
+            remediation="Add at least one rule pairing a path pattern with an owner, such as `* @your-team`.",
             evidence_sources=[],
             confidence="high",
         )
     return EvalOutcome(
-        status=ControlStatus.FAIL,
-        reason="CODEOWNERS not found at .github/CODEOWNERS or repository root.",
-        remediation="Add CODEOWNERS to route reviews for sensitive areas.",
+        status=ControlStatus.PASS,
+        reason=f"CODEOWNERS names an owner for {len(rules)} path pattern(s).",
+        remediation="Review CODEOWNERS coverage for critical paths.",
         evidence_sources=[],
         confidence="high",
     )
@@ -261,11 +340,18 @@ def eval_gov_waiv_014(ctx: EvalContext) -> EvalOutcome:
             )
     return EvalOutcome(
         status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+        # The remediation used to name `waivers/policy.yaml` and `waivers/README.md`, which
+        # are not among the paths above: an adopter who did exactly what it said stayed here.
+        # It names the files this control reads, so following it is what clears it.
         reason=(
-            "No versioned waiver policy file found in repository. If waivers are not applicable, create a waivers/ "
-            "directory with a documented policy statement or use an empty waivers file."
+            "No versioned waivers file found in repository. This control reads `waivers.yaml`, `waivers.yml`, "
+            "`waivers/waivers.yaml` and `.oss-policy-kit/waivers.yaml`."
         ),
-        remediation="Create waivers/policy.yaml or waivers/README.md documenting the waiver governance approach.",
+        remediation=(
+            "Commit `waivers.yaml` holding `waivers: []` when no waiver is active "
+            "(`oss-policy-kit init --with-waivers` writes one), or keep the file at `waivers.yml`, "
+            "`waivers/waivers.yaml` or `.oss-policy-kit/waivers.yaml`."
+        ),
         evidence_sources=[],
         confidence="medium",
     )
@@ -318,7 +404,7 @@ def _classify_evidence_files(
     expiry_warns: list[str] = []
     for path in json_files:
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(capped_evidence_text(path) or "null")
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             return (
                 stale,
@@ -408,6 +494,11 @@ def eval_gov_evidfresh_054(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[str(evid_root.resolve())],
             confidence="medium",
         )
+    # After the stale check: naming a file the kit refused must not soften a FAIL another one earned.
+    for path in json_files:
+        oversized = oversized_evidence_outcome(path)
+        if oversized is not None:
+            return oversized
     if undated:
         preview = ", ".join(sorted(undated)[:5])
         return EvalOutcome(
@@ -430,18 +521,85 @@ def eval_gov_evidfresh_054(ctx: EvalContext) -> EvalOutcome:
     )
 
 
+def _dependabot_ecosystems(path: Path) -> list[str] | None:
+    """The ``package-ecosystem`` values a Dependabot config declares, or None if unreadable.
+
+    Empty for a file that parses but has no ``updates`` list, or lists entries with no
+    ecosystem -- the shapes in which Dependabot runs nothing. ``None`` when the file cannot
+    be parsed at all, which is a different answer: the kit then knows nothing about this
+    repository's update automation and must not claim either way. Read through the YAML
+    parser rather than as text so a commented-out block cannot count.
+    """
+
+    try:
+        data = load_yaml_file(path)
+    except Exception:  # noqa: BLE001  # any parse failure means the same thing: unreadable
+        return None
+    if not isinstance(data, dict):
+        return []
+    updates = data.get("updates")
+    if not isinstance(updates, list):
+        return []
+    found: list[str] = []
+    for entry in updates:
+        if isinstance(entry, dict):
+            ecosystem = entry.get("package-ecosystem")
+            if isinstance(ecosystem, str) and ecosystem.strip():
+                found.append(ecosystem.strip())
+    return found
+
+
 def eval_dep_update_001(ctx: EvalContext) -> EvalOutcome:
     """DEP-UPDATE-001: Automated dependency update tool (Dependabot or Renovate) configured."""
     repo = ctx.repo_root
     for p in (repo / _GITHUB_DIR / "dependabot.yml", repo / _GITHUB_DIR / "dependabot.yaml"):
-        if p.is_file():
+        if not p.is_file():
+            continue
+        # The file existing is not the control. This returned PASS at high confidence for
+        # any `dependabot.yml`, so one whose `updates:` block had been commented out --
+        # paused while a team worked through a backlog -- reported that automated updates
+        # were configured. `updates` is required by the schema: without it GitHub reports a
+        # configuration error and Dependabot opens nothing, which makes this decidable
+        # rather than a guess.
+        ecosystems = _dependabot_ecosystems(p)
+        if ecosystems is None:
+            return EvalOutcome(
+                status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+                reason=(
+                    f"`{p.name}` is present but could not be parsed as YAML, so whether "
+                    "Dependabot watches anything could not be established from a clone."
+                ),
+                remediation=(
+                    "Fix the YAML so GitHub can read it; an unparseable Dependabot config is "
+                    "reported as a configuration error and no updates run."
+                ),
+                evidence_sources=[str(p.resolve())],
+                confidence="high",
+            )
+        if ecosystems:
             return EvalOutcome(
                 status=ControlStatus.PASS,
-                reason="Dependabot configuration file detected.",
+                reason=(
+                    f"Dependabot configuration watches {len(ecosystems)} ecosystem(s): "
+                    f"{', '.join(sorted(set(ecosystems)))}."
+                ),
                 remediation="Keep Dependabot schedules aligned with project risk tolerance.",
                 evidence_sources=[str(p.resolve())],
                 confidence="high",
             )
+        return EvalOutcome(
+            status=ControlStatus.FAIL,
+            reason=(
+                f"`{p.name}` is present but declares no `updates:` entry with a "
+                "`package-ecosystem`, so Dependabot watches nothing and opens no pull request."
+            ),
+            remediation=(
+                "Add at least one `updates:` entry naming a `package-ecosystem`, a `directory` "
+                "and a `schedule`, or remove the file if updates are handled elsewhere."
+            ),
+            evidence_sources=[str(p.resolve())],
+            confidence="high",
+        )
     renovate_candidates = [
         repo / "renovate.json",
         repo / "renovate.json5",
@@ -450,14 +608,34 @@ def eval_dep_update_001(ctx: EvalContext) -> EvalOutcome:
         repo / _GITHUB_DIR / "renovate.json",
     ]
     for p in renovate_candidates:
-        if p.is_file():
+        if not p.is_file():
+            continue
+        if not _has_content(p):
+            # The asymmetry this closes: the Dependabot branch above already refuses a file
+            # that declares nothing, and this one passed on the file existing. A zero-byte
+            # `renovate.json` configures no Renovate run, and this control is catalogued
+            # `assurance: deterministic`, which promises the verdict follows from what was read.
             return EvalOutcome(
-                status=ControlStatus.PASS,
-                reason="Renovate configuration file detected.",
-                remediation="Keep Renovate schedules and automerge rules aligned with security policy.",
+                status=ControlStatus.FAIL,
+                reason=(
+                    f"`{p.name}` is present but empty, so Renovate is configured with nothing "
+                    "and opens no pull request."
+                ),
+                remediation=(
+                    'Add a Renovate configuration body (at minimum `{"extends": '
+                    '["config:recommended"]}`), or remove the file if updates are handled '
+                    "elsewhere."
+                ),
                 evidence_sources=[str(p.resolve())],
                 confidence="high",
             )
+        return EvalOutcome(
+            status=ControlStatus.PASS,
+            reason="Renovate configuration file detected.",
+            remediation="Keep Renovate schedules and automerge rules aligned with security policy.",
+            evidence_sources=[str(p.resolve())],
+            confidence="high",
+        )
     return EvalOutcome(
         status=ControlStatus.FAIL,
         reason="No automated dependency update tool detected (Dependabot or Renovate).",
@@ -481,7 +659,7 @@ def eval_oss_scorecard_001(ctx: EvalContext) -> EvalOutcome:
             status=ControlStatus.NOT_EVALUATED,
             reason="No OpenSSF Scorecard JSON provided; cannot evaluate scorecard score.",
             remediation=(
-                "Generate a Scorecard report via 'scorecard --repo=<org>/<repo> --format=json' "
+                "Generate a Scorecard report via `scorecard --repo=<org>/<repo> --format=json` "
                 "and pass it with --scorecard-json."
             ),
             evidence_sources=[],
@@ -717,7 +895,7 @@ def _read_evidence_json(evid: Path) -> Any:
     if not evid.is_file():
         return None
     with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return json.loads(evid.read_text(encoding="utf-8-sig"))
+        return json.loads(capped_evidence_text(evid) or "null")
     return None
 
 
@@ -766,7 +944,7 @@ def _sbom_format_from_evidence(ctx: EvalContext) -> tuple[EvalOutcome | None, Ev
     """
 
     unusable: list[EvalOutcome] = []
-    for evid_name in ("azure-sbom-artifact.json", "aws-sbom-artifact.json"):
+    for evid_name in _SBOM_EVIDENCE_NAMES:
         evid = ctx.repo_root / _KIT_DIR / "evidence" / evid_name
         data = _read_evidence_json(evid)
         fmt = _declared_sbom_format(data)
@@ -797,7 +975,7 @@ def _classify_sbom_file(p: Path) -> tuple[str | None, str | None, str | None]:
     """
 
     with contextlib.suppress(OSError):
-        content = p.read_text(encoding="utf-8", errors="replace")
+        content = capped_repo_text(p)
         fmt_detail, version = _detect_sbom_format_and_version(content)
         if not fmt_detail:
             return None, None, p.name
@@ -869,7 +1047,7 @@ def _sbom_ci_signal(ctx: EvalContext) -> EvalOutcome | None:
     )
     for p in all_ci:
         with contextlib.suppress(OSError):
-            text = strip_yaml_comments(p.read_text(encoding="utf-8", errors="replace")).lower()
+            text = strip_yaml_comments(capped_repo_text(p)).lower()
             if "cyclonedx" in text or "spdx" in text or "syft" in text:
                 return EvalOutcome(
                     status=ControlStatus.MANUAL_REVIEW_REQUIRED,
@@ -903,6 +1081,10 @@ def eval_build_sbom_qual_003(ctx: EvalContext) -> EvalOutcome:
     ci_outcome = _sbom_ci_signal(ctx)
     if ci_outcome is not None:
         return ci_outcome
+    for evid_name in _SBOM_EVIDENCE_NAMES:
+        oversized = oversized_evidence_outcome(ctx.repo_root / _KIT_DIR / "evidence" / evid_name, label="SBOM evidence")
+        if oversized is not None:
+            return replace(oversized, status=ControlStatus.FAIL)
     return EvalOutcome(
         status=ControlStatus.FAIL,
         reason="No SBOM file or format evidence found in the repository.",
@@ -1176,7 +1358,7 @@ def eval_prov_verify_061(ctx: EvalContext) -> EvalOutcome:
             ),
             remediation=(
                 "Run `gh attestation verify` (or `cosign verify-bundle`) against the release artifact "
-                "and record the result in .oss-policy-kit/evidence/<platform>-provenance-artifact.json "
+                "and record the result in `.oss-policy-kit/evidence/<platform>-provenance-artifact.json` "
                 "under the verification field."
             ),
             evidence_sources=[],
@@ -1409,8 +1591,14 @@ def eval_publish_oidc_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="high",
         )
-    publish = _publish_workflows(paths)
+    publish, unread = _publish_workflows(paths)
     if not publish:
+        # Applicability itself rests on a keyword scan, so a workflow nobody read drops out of
+        # `publish` exactly as an absent one does, and this branch then states that this
+        # repository does not publish. Withdrawn instead, per ADR-045.
+        withdrawn = unread_candidates_outcome(unread, what="whether this repository publishes to a package registry")
+        if withdrawn is not None:
+            return withdrawn
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
             reason="No publish workflow detected (no PyPI / npm / RubyGems / crates keyword in any workflow).",
@@ -1424,7 +1612,7 @@ def eval_publish_oidc_001(ctx: EvalContext) -> EvalOutcome:
     matched: list[Path] = []
     for p in publish:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace")
+            text = capped_repo_text(p)
             if _OIDC_TOKEN_PATTERN.search(text):
                 matched.append(p)
     if not matched:
@@ -1464,8 +1652,14 @@ def eval_publish_oidc_002(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="high",
         )
-    publish = _publish_workflows(paths)
+    publish, unread = _publish_workflows(paths)
     if not publish:
+        # Applicability itself rests on a keyword scan, so a workflow nobody read drops out of
+        # `publish` exactly as an absent one does, and this branch then states that this
+        # repository does not publish. Withdrawn instead, per ADR-045.
+        withdrawn = unread_candidates_outcome(unread, what="whether this repository publishes to a package registry")
+        if withdrawn is not None:
+            return withdrawn
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
             reason="No publish workflow detected.",
@@ -1476,7 +1670,7 @@ def eval_publish_oidc_002(ctx: EvalContext) -> EvalOutcome:
     offenders: list[Path] = []
     for p in publish:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace")
+            text = capped_repo_text(p)
             if _LONG_LIVED_PASSWORD_PATTERN.search(text):
                 offenders.append(p)
     if offenders:
@@ -1519,12 +1713,18 @@ def eval_publish_oidc_003(ctx: EvalContext) -> EvalOutcome:
             confidence="high",
         )
     npm_publish: list[Path] = []
+    unread: list[Path] = []
     for p in paths:
-        with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
-            if "npm publish" in text:
-                npm_publish.append(p)
+        read = read_repo_text(p, label="Workflow")
+        if read.unread:
+            unread.append(p)
+            continue
+        if "npm publish" in read.text.lower():
+            npm_publish.append(p)
     if not npm_publish:
+        withdrawn = unread_candidates_outcome(unread, what="whether an npm publish step exists")
+        if withdrawn is not None:
+            return withdrawn
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
             reason="No npm publish step detected.",
@@ -1535,7 +1735,7 @@ def eval_publish_oidc_003(ctx: EvalContext) -> EvalOutcome:
     with_provenance: list[Path] = []
     for p in npm_publish:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace")
+            text = capped_repo_text(p)
             if _NPM_PROVENANCE_PATTERN.search(text):
                 with_provenance.append(p)
     if not with_provenance:
@@ -1589,8 +1789,11 @@ def eval_osps_scorecard_v6_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="medium",
         )
+    oversized = oversized_evidence_outcome(evidence, label="Scorecard OSPS evidence")
+    if oversized is not None:
+        return oversized
     with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = json.loads(evidence.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(evidence) or "null")
         if isinstance(data, dict):
             verdict = str(data.get("conformance") or data.get("result") or data.get("overall") or "").strip().lower()
             if verdict in {"pass", "passed", "conformant", "true"}:
@@ -1620,14 +1823,24 @@ def eval_osps_scorecard_v6_001(ctx: EvalContext) -> EvalOutcome:
     )
 
 
-def _scan_scanner_action_pinning(paths: list[Path]) -> tuple[list[str], int, bool]:
-    """Scan workflows for scanner ``uses:`` refs; return ``(unpinned, pinned_count, saw_any_scanner)``."""
+def _scan_scanner_action_pinning(paths: list[Path]) -> tuple[list[str], int, bool, list[Path]]:
+    """Scan workflows for scanner ``uses:`` refs.
+
+    Returns ``(unpinned, pinned_count, saw_any_scanner, unread)``. The last element exists
+    because ``seen_scanner`` is False for two different reasons -- no workflow references a
+    scanner, or a workflow was never legible -- and the control reported the first for both.
+    """
 
     unpinned: list[str] = []
     pinned = 0
     seen_scanner = False
+    unread: list[Path] = []
     for p in paths:
-        for raw_line in _workflow_text(p).splitlines():
+        read = read_repo_text(p, label="Workflow")
+        if read.unread:
+            unread.append(p)
+            continue
+        for raw_line in read.text.splitlines():
             line = raw_line.strip()
             if "uses:" not in line:
                 continue
@@ -1639,7 +1852,7 @@ def _scan_scanner_action_pinning(paths: list[Path]) -> tuple[list[str], int, boo
                 pinned += 1
             else:
                 unpinned.append(f"{p.name}: {ref}")
-    return unpinned, pinned, seen_scanner
+    return unpinned, pinned, seen_scanner, unread
 
 
 def eval_scanner_integrity_001(ctx: EvalContext) -> EvalOutcome:
@@ -1653,8 +1866,11 @@ def eval_scanner_integrity_001(ctx: EvalContext) -> EvalOutcome:
             evidence_sources=[],
             confidence="high",
         )
-    unpinned, pinned, seen_scanner = _scan_scanner_action_pinning(paths)
+    unpinned, pinned, seen_scanner, unread = _scan_scanner_action_pinning(paths)
     if not seen_scanner:
+        withdrawn = unread_candidates_outcome(unread, what="whether any workflow references a scanner action")
+        if withdrawn is not None:
+            return withdrawn
         return EvalOutcome(
             status=ControlStatus.NOT_APPLICABLE,
             reason="No scanner actions referenced in workflows; scanner integrity check does not apply.",

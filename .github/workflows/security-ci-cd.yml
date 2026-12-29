@@ -85,7 +85,7 @@ jobs:
       security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -134,7 +134,7 @@ jobs:
 
       - name: Upload Semgrep SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: semgrep.sarif
           category: semgrep
@@ -148,7 +148,7 @@ jobs:
       security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -171,11 +171,13 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install Snyk CLI
-        # Pinned: this job holds SNYK_TOKEN, so a floating `latest` would let any
-        # future npm publish run with that secret in the environment. Nothing
-        # watches this pin automatically -- Dependabot does not read
-        # `npm install -g` lines.
-        run: npm install -g snyk@1.1306.3
+        # This job holds SNYK_TOKEN, so the CLI installs from a lockfile with an integrity
+        # hash for every package (tools/snyk-cli/package-lock.json), and Dependabot watches
+        # that directory. The earlier `npm install -g snyk@<version>` pinned a version but
+        # not its bytes, and nothing watched it.
+        run: |
+          npm ci --prefix tools/snyk-cli --no-audit --no-fund
+          echo "${GITHUB_WORKSPACE}/tools/snyk-cli/node_modules/.bin" >> "${GITHUB_PATH}"
 
       - name: Authenticate Snyk
         env:
@@ -187,12 +189,12 @@ jobs:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: >
           snyk code test
-          --severity-threshold=${{ env.SNYK_SEVERITY_THRESHOLD }}
+          --severity-threshold="$SNYK_SEVERITY_THRESHOLD"
           --sarif-file-output=snyk-code.sarif
 
       - name: Upload Snyk Code SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: snyk-code.sarif
           category: snyk-code
@@ -208,8 +210,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # javascript-typescript left with the GitHub Pages site (#427): the repository has
+        # no JS or TS source, and CodeQL fails when a language has nothing to extract.
         language:
-          - javascript-typescript
           - python
     steps:
       - name: Harden runner
@@ -219,7 +222,7 @@ jobs:
         # cache the bundle is fetched as a GitHub release asset
         # (objects / release-assets.githubusercontent.com, fronted by Fastly/AWS)
         # and the job fails closed with ECONNREFUSED without them.
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -236,15 +239,15 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"
 
@@ -257,7 +260,7 @@ jobs:
       security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -281,29 +284,51 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install Snyk CLI
-        # Pinned: this job holds SNYK_TOKEN, so a floating `latest` would let any
-        # future npm publish run with that secret in the environment. Nothing
-        # watches this pin automatically -- Dependabot does not read
-        # `npm install -g` lines.
-        run: npm install -g snyk@1.1306.3
+        # This job holds SNYK_TOKEN, so the CLI installs from a lockfile with an integrity
+        # hash for every package (tools/snyk-cli/package-lock.json), and Dependabot watches
+        # that directory. The earlier `npm install -g snyk@<version>` pinned a version but
+        # not its bytes, and nothing watched it.
+        run: |
+          npm ci --prefix tools/snyk-cli --no-audit --no-fund
+          echo "${GITHUB_WORKSPACE}/tools/snyk-cli/node_modules/.bin" >> "${GITHUB_PATH}"
 
       - name: Authenticate Snyk
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: snyk auth "$SNYK_TOKEN"
 
+      # Snyk's pip plugin reads the packages installed in the interpreter it runs, so the
+      # Python project needs Python and its dependencies in place first. Until 2026-11-24
+      # this job ran `--all-projects` with neither: every run logged "1/2 potential
+      # projects failed to get dependencies" and passed on the npm project of the GitHub
+      # Pages site alone, so not one Python dependency of the kit was analysed. With the
+      # site removed the gap turned into a red job, which is how it was found.
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install the runtime lock Snyk analyses
+        # The same hashed lock the container image installs, so the scan covers what ships.
+        run: |
+          python -m pip install --require-hashes -r .github/requirements/pip.txt
+          python -m pip install --require-hashes -r .github/requirements/runtime-all.txt
+
       - name: Run Snyk Open Source scan
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: >
           snyk test
-          --all-projects
-          --severity-threshold=${{ env.SNYK_SEVERITY_THRESHOLD }}
+          --file=.github/requirements/runtime-all.txt
+          --policy-path=.snyk
+          --package-manager=pip
+          --command=python
+          --severity-threshold="$SNYK_SEVERITY_THRESHOLD"
           --sarif-file-output=snyk-oss.sarif
 
       - name: Upload Snyk Open Source SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: snyk-oss.sarif
           category: snyk-oss
@@ -317,7 +342,7 @@ jobs:
       security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -348,7 +373,7 @@ jobs:
 
       - name: Upload Trivy dependency SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-deps.sarif
           category: trivy-deps
@@ -362,7 +387,7 @@ jobs:
       security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           # `audit`, not `block`, and for the reason publish-container.yml already records:
           # Docker Hub serves blobs from dynamic CloudFront hosts and allowed-endpoints has
@@ -379,7 +404,7 @@ jobs:
       # The three Trivy jobs around this one are all `scan-type: fs`. Nothing scanned the
       # container base, so the digest pinned in the Dockerfile went unexamined from the day
       # it was pinned -- and Dependabot cannot refresh it either, because its docker updater
-      # fires on a newer TAG and `3.12-slim-bookworm` is a rolling tag whose name never
+      # fires on a newer TAG and `3.15-slim-bookworm` is a rolling tag whose name never
       # changes. Two layers of apparent coverage, neither of which looked at this image.
       #
       # The digest is read out of the Dockerfile rather than repeated here: a second copy is
@@ -403,12 +428,44 @@ jobs:
       # and dated.
       #
       # `ignore-unfixed` does NOT make everything reported here actionable by bumping the
-      # digest, and the previous version of this comment claimed it did. Measured 2026-09-02:
-      # what this job reports is six CVEs in the `pip 25.0.1` the Debian Python image ships,
-      # the current upstream `python:3.12-slim-bookworm` ships that same pip and the same six,
-      # and with `ignore-unfixed` the OS-package layer of both digests is empty. Bumping the
-      # digest today changes nothing. The runtime stage uninstalls pip from both interpreters,
-      # so none of it reaches the published image; SECURITY.md records why they stay open.
+      # digest, and a previous version of this comment claimed it did. Re-measured 2026-09-13,
+      # because the earlier note said the OS-package layer of both digests was empty and that
+      # has not been true since the `libpcre2` advisories were published. What this job reports
+      # is twelve findings: six CVEs in the `pip 25.0.1` the Debian Python image ships, and six
+      # against `libpcre2-8-0 10.42-1`. It was five libpcre2 until 2026-09-12, when the five
+      # CVE-2026-891xx advisories arrived at once; every count here was one short for a day.
+      # `trivy image --image-src remote python:3.12-slim-bookworm` against the live upstream
+      # tag reports the identical twelve, so bumping the digest today still changes nothing.
+      #
+      # That stopped being true by 2026-10-02. The upstream tag had been rebuilt with
+      # `libpcre2-8-0 10.42-1+deb12u1` and `openssl`/`libssl3 3.0.22-1~deb12u1`, while the old
+      # digest still carried `3.0.20-1~deb12u2` and twelve openssl alerts on top of the six
+      # libpcre2 ones. The pin moved to the rebuilt image, and Trivy against it reports only
+      # the six pip CVEs below. When the openssl or libpcre2 count grows again, check the live
+      # tag first: a refreshed digest may clear it.
+      #
+      # It happened again by 2026-10-06: fourteen open alerts, thirteen on `perl-base
+      # 5.36.0-7+deb12u3` (three critical) and one on `libpcre2-8-0 10.42-1+deb12u1`. The
+      # upstream tag had been rebuilt with `perl-base 5.36.0-7+deb12u4` and `libpcre2-8-0
+      # 10.42-1+deb12u2`, and Trivy against it, at this job's severities, reports only five
+      # pip CVEs. The pin moved again. The published 10.0.30 image already carried both fixed
+      # versions through `apt-get upgrade`, so this closes alerts, not exposure.
+      #
+      # Again on 2026-12-15 (#481): the 3.15 tag rebuilt on 2026-12-09 cleared the glibc,
+      # zlib and libzstd findings, 48 down to 34 at these severities. The published 10.0.42
+      # image had none of them, for the same reason; see SECURITY.md.
+      #
+      # Neither set reaches the published image, by two different routes: the runtime stage
+      # uninstalls pip from both interpreters, and `apt-get upgrade` takes `libpcre2-8-0` to
+      # `10.42-1+deb12u1` -- the fixed version named by all six advisories, the five new ones
+      # included. A scan of the built image reported zero fixable vulnerabilities at any
+      # severity on 2026-09-09; since then the narrower live evidence is that the built-image
+      # Trivy step in `github-ci-cd.yml` gates on fixable HIGH and CRITICAL and passed on
+      # 2026-09-13, with two of the six libpcre2 advisories in that band. Because these alerts
+      # are raised against the base image, that fix does not close them and never will -- so
+      # the guard is a test, not this alert list:
+      # tests/infrastructure/test_the_runtime_stage_keeps_the_base_image_cves_out.py.
+      # SECURITY.md records why all of them stay open.
       - name: Scan the base image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
@@ -423,7 +480,7 @@ jobs:
 
       - name: Upload Trivy base-image SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-base-image.sarif
           category: trivy-base-image
@@ -437,7 +494,7 @@ jobs:
       security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -466,7 +523,7 @@ jobs:
 
       - name: Upload Trivy IaC SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-iac.sarif
           category: trivy-iac
@@ -485,7 +542,7 @@ jobs:
         # a Cloudflare R2 bucket whose name is opaque/may rotate, so it is
         # allowed via the scoped wildcard *.r2.cloudflarestorage.com rather than a
         # brittle exact bucket hash (Harden-Runner insights run 26298261213).
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -502,7 +559,7 @@ jobs:
           persist-credentials: false
 
       - name: Scan IaC with KICS
-        uses: Checkmarx/kics-github-action@05aa5eb70eede1355220f4ca5238d96b397e30a6 # v2.1.20
+        uses: Checkmarx/kics-github-action@5452991e26981bafd49ea1b871c116e49b27fdb7 # v2.2.3
         with:
           path: "."
           output_path: kics-results
@@ -521,7 +578,7 @@ jobs:
 
       - name: Upload KICS SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: kics-results/results.sarif
           category: kics
@@ -535,7 +592,7 @@ jobs:
       security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -564,7 +621,7 @@ jobs:
 
       - name: Upload Trivy secrets SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-secrets.sarif
           category: trivy-secrets
@@ -577,7 +634,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -591,7 +648,11 @@ jobs:
           fetch-depth: 0
 
       - name: Scan git history for leaked secrets
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        # v3 is a runtime migration and nothing else: node20 -> node24, no change to inputs,
+        # outputs or behaviour. Urgent rather than routine -- GitHub removes Node 20 from
+        # hosted runners on 2026-09-16, after which v2 stops working regardless of any
+        # opt-out flag, and this repository's only git-history secret scan stops with it.
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           # gitleaks-action v2.3.9 (latest) still declares `runs.using:
           # node20`, which GitHub forces to Node 24 from 2026-06-02 and removes
@@ -615,7 +676,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -638,7 +699,7 @@ jobs:
       # with the cause only visible in the Harden-Runner log line `domain not allowed:
       # api.deps.dev.`.
       - name: Review new dependencies introduced by the pull request
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: on-failure
@@ -657,7 +718,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -683,7 +744,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -744,7 +805,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -775,9 +836,12 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      # Added with the zizmor SARIF upload below. Least privilege still: this job writes
+      # code-scanning results and nothing else beyond reading the tree.
+      security-events: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -823,11 +887,11 @@ jobs:
         # and exits 0 even with nothing to report, which is what a repo with no
         # IaC looks like.
         run: |
-          python -m oss_policy_kit scan-iac --target . || true
-          python -m oss_policy_kit scan-k8s --target . || true
-          python -m oss_policy_kit scan-cfn --target . || true
-          python -m oss_policy_kit scan-pulumi --target . || true
-          python -m oss_policy_kit scan-bicep --target . || true
+          python -P -m oss_policy_kit scan-iac --target . || true
+          python -P -m oss_policy_kit scan-k8s --target . || true
+          python -P -m oss_policy_kit scan-cfn --target . || true
+          python -P -m oss_policy_kit scan-pulumi --target . || true
+          python -P -m oss_policy_kit scan-bicep --target . || true
 
       - name: Correlate findings
         # Not a gate. --fail-on-severity is deliberately unset: this job exists to
@@ -835,7 +899,7 @@ jobs:
         # artifact, not to block a merge on a scanner's opinion of a workflow file.
         # Turning it into a gate is a separate decision with its own threshold.
         run: |
-          python -m oss_policy_kit correlate-findings \
+          python -P -m oss_policy_kit correlate-findings \
             --target . \
             --output .oss-policy-kit/findings.json \
             --format human
@@ -852,8 +916,18 @@ jobs:
               print(f"  {s['status']:14} {s['kind']:14} {s['tool']}")
           EOF
 
+      # The SARIF above was produced on every run and went only into a build artifact with a
+      # 14-day retention, so zizmor contributed nothing to the code-scanning backlog that the
+      # other eight scanners in this workflow feed. A finding nobody is shown is not a finding.
+      - name: Upload zizmor SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: always()
+        with:
+          sarif_file: .oss-policy-kit/evidence/sast/zizmor.sarif.json
+          category: zizmor
+
       - name: Upload the findings artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: findings-correlation

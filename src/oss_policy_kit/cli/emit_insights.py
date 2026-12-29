@@ -39,8 +39,16 @@ from typing import Any
 import typer
 import yaml
 
+from oss_policy_kit.application.input_limits import MAX_CI_CONFIG_BYTES, oversize_reason
 from oss_policy_kit.application.insights_evidence import INSIGHTS_SCHEMA_VERSION as _INSIGHTS_SCHEMA_VERSION
-from oss_policy_kit.cli.common import app, exit_for_unexpected, markup_safe, stderr_console, write_stdout_text
+from oss_policy_kit.cli.common import (
+    app,
+    display_path,
+    exit_for_unexpected,
+    markup_safe,
+    stderr_console,
+    write_stdout_text,
+)
 from oss_policy_kit.cli.help_text import CMD_PANEL_EXPORT
 from oss_policy_kit.domain.errors import InvalidInputError, OssPolicyKitError
 from oss_policy_kit.domain.models import utc_now
@@ -70,6 +78,8 @@ def _git_remote_url(root: Path) -> str | None:
         out = subprocess.run(
             ["git", "-C", str(root), "remote", "get-url", "origin"],
             capture_output=True,
+            encoding="utf-8",
+            errors="replace",
             text=True,
             check=False,
             timeout=5,
@@ -82,7 +92,14 @@ def _git_remote_url(root: Path) -> str | None:
     if not url:
         return None
     # Normalise SSH ``git@github.com:org/repo.git`` to HTTPS.
-    m = re.match(r"git@([^:]+):(.+?)(?:\.git)?$", url)
+    #
+    # The repetitions are bounded. Unbounded, the greedy host class and the lazy path class
+    # backtrack against each other and the cost is quadratic in the length of the remote URL,
+    # which comes out of the checkout's own git configuration. Measured, CPU time for one
+    # match: 125 ms at 32 KB, 2.56 s at 128 KB, 42.9 s at 512 KB, x4.0 per doubling. Bounded
+    # it is 4.6 ms / 17.6 ms / 78 ms, x2.0. The bounds are above the formats: a DNS name
+    # cannot exceed 255 octets, and 1024 is far past any repository path.
+    m = re.match(r"git@([^:\n]{1,255}):([^\n]{1,1024}?)(?:\.git)?$", url)
     if m:
         return f"https://{m.group(1)}/{m.group(2)}"
     if url.endswith(".git"):
@@ -97,6 +114,8 @@ def _security_md_email(security_md: Path | None) -> str | None:
     if security_md is None:
         return None
     try:
+        if oversize_reason(security_md, MAX_CI_CONFIG_BYTES, label="SECURITY.md") is not None:
+            return None
         text = security_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
@@ -254,6 +273,26 @@ def _build_insights_fragment(target: Path) -> dict[str, Any]:
     return doc
 
 
+def _written_path(output: Path) -> str:
+    """The path that was written, anchored so the reader can tell which directory it means.
+
+    This command takes a ``--target`` and writes relative to the working directory, and those
+    are regularly not the same place. Echoing ``--output`` back named the file and not the
+    directory, and the default value is a bare filename, so the common case said the least.
+
+    ``display_path`` alone does not fix it: it reduces a path under the working directory to a
+    cwd-relative one, which for the default is the bare filename again. The leading ``./`` is
+    what turns that into "here". A path outside the working directory keeps ``display_path``'s
+    answer, which is the one that does not hand out the host layout (M-002).
+    """
+
+    written = output.resolve()
+    try:
+        return f"./{written.relative_to(Path.cwd()).as_posix()}"
+    except (OSError, ValueError):
+        return display_path(written)
+
+
 def _run_emit_insights(target: Path, output: Path, validate: bool, merge: bool) -> None:
     target_path = target.resolve()
     if not target_path.is_dir():
@@ -264,8 +303,9 @@ def _run_emit_insights(target: Path, output: Path, validate: bool, merge: bool) 
     if merge:
         fragment = _build_insights_fragment(target_path)
         yaml_text = _FRAGMENT_BANNER + yaml.safe_dump(fragment, sort_keys=True, allow_unicode=True)
+        output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(yaml_text, encoding="utf-8")
-        write_stdout_text(f"emit-insights: wrote merge fragment {output}\n")
+        write_stdout_text(f"emit-insights: wrote merge fragment {_written_path(output)}\n")
         return
 
     doc = _build_insights_document(target_path)
@@ -278,8 +318,9 @@ def _run_emit_insights(target: Path, output: Path, validate: bool, merge: bool) 
             raise typer.Exit(code=1)
 
     yaml_text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(yaml_text, encoding="utf-8")
-    write_stdout_text(f"emit-insights: wrote {output}\n")
+    write_stdout_text(f"emit-insights: wrote {_written_path(output)}\n")
 
 
 @app.command("emit-insights", rich_help_panel=CMD_PANEL_EXPORT)

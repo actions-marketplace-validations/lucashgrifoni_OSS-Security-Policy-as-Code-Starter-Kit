@@ -32,6 +32,8 @@ from oss_policy_kit.application.evaluators_common import (
 )
 from oss_policy_kit.application.evaluators_common import (
     as_mapping,
+    capped_evidence_text,
+    oversized_evidence_outcome,
     strip_yaml_comments,
 )
 from oss_policy_kit.application.evaluators_common import (
@@ -50,12 +52,15 @@ from oss_policy_kit.application.evidence_loading import load_evidence_schema
 from oss_policy_kit.application.evidence_placeholders import has_placeholder_values, is_placeholder_digest
 from oss_policy_kit.application.input_limits import (
     BAD_INPUT_ERRORS,
+    MAX_CI_CONFIG_BYTES,
+    MAX_EVIDENCE_BYTES,
     MAX_JSON_DEPTH,
     MAX_SARIF_BYTES,
     bad_input_detail,
     max_json_nesting_depth,
     overexpanded_reason,
     oversize_reason,
+    safe_load,
 )
 from oss_policy_kit.application.input_limits import (
     _advance_json_string as _advance_json_string_impl,
@@ -65,7 +70,7 @@ from oss_policy_kit.domain.models import ControlStatus, EvalOutcome, EvidenceCol
 from oss_policy_kit.infrastructure.aws_ci_parser import AwsCiAnalysis
 from oss_policy_kit.infrastructure.azure_pipeline_parser import AzurePipelineAnalysis
 from oss_policy_kit.infrastructure.gitlab_ci_parser import GitLabCiAnalysis
-from oss_policy_kit.infrastructure.source_text import decode_source
+from oss_policy_kit.infrastructure.source_text import decode_source, decode_source_detail
 from oss_policy_kit.infrastructure.workflow_parser import WorkflowAnalysis
 from oss_policy_kit.infrastructure.yaml_io import load_yaml_file
 
@@ -109,6 +114,130 @@ _REQUIRED_BRANCH_PROTECTION_FLAGS = (
     "enforce_admins",
     "restrict_force_push",
 )
+
+#: How many findings a failing control names before its reason states the remainder.
+#:
+#: Four controls used to report ``findings[0]`` and nothing else, so a repository with
+#: nine unpinned action references was told about one. The verdict was right and the
+#: evidence understated the remediation work by eight, which for a tool whose product is
+#: audit evidence is the wrong kind of incomplete: the operator fixes the named one,
+#: re-runs, and is handed the next. The cap exists so a repository with hundreds of
+#: violations does not turn one control into a wall of text; the count in the reason is
+#: what keeps the capped list honest about what it left out.
+EVIDENCE_PREVIEW_LIMIT = 5
+
+
+def unchecked_workflow_paths(workflows: Any) -> list[str]:
+    """The workflows :func:`unchecked_workflows_note` names, as evidence references.
+
+    The note is prose. A control that says "this run could not read ci.yml" and hands back
+    no evidence reference has told a human and not told a consumer, and the consumer is who
+    the JSON and the SARIF are for. `CI-PIN-008` carries the path in exactly this case;
+    the four controls that keep a FAIL and append the note did not.
+
+    Reads the same two lists as the note, in the same order, so the sentence and the
+    references cannot drift apart. A test asserts they name the same files.
+    """
+
+    paths = [p for p, _ in getattr(workflows, "parse_errors", ()) or ()]
+    paths += list(getattr(workflows, "unread_paths", ()) or ())
+    seen: dict[str, None] = {}
+    for path in sorted(paths, key=lambda p: p.name):
+        seen.setdefault(str(path.resolve()), None)
+    return list(seen)
+
+
+def unchecked_workflows_note(workflows: Any) -> str:
+    """A clause naming the workflows a run could not read, to append to an absence claim.
+
+    ``unread_workflow_degradation`` is the right answer when the claim being withdrawn is a
+    PASS: the control cannot tell, and `manual-review-required` says so. It is the wrong answer
+    when the claim is a FAIL. Withdrawing there takes a failure out of ``--fail-on fail``, and
+    for the adopter who genuinely lacks the control AND has one unreadable workflow, that turns
+    a red pipeline green. ``decode_source`` wrote the rule down while fixing a related bug:
+    turning a red pipeline green is not a smaller mistake than a wrong verdict, it is a larger
+    one.
+
+    So a FAIL keeps its verdict and stops overstating its reach. ``SEC-DEPREV-011`` said "No
+    dependency-review-action detected in workflows" about a repository whose `deps.yml` runs
+    exactly that action and would not parse. The FAIL was the safe answer; the sentence was
+    not true.
+
+    Covers both ways a workflow goes unchecked, which are separate lists for a reason.
+    ``parse_errors`` means the bytes were read and the YAML did not parse, so a structural
+    check saw nothing in it. ``unread_paths`` means nothing was read at all. A control stating
+    an absence is equally wrong about either.
+
+    Returns ``""`` when every workflow was read, which is every ordinary target.
+    """
+
+    names = sorted(
+        {p.name for p, _ in getattr(workflows, "parse_errors", ()) or ()}
+        | {p.name for p in getattr(workflows, "unread_paths", ()) or ()}
+    )
+    if not names:
+        return ""
+    listed = ", ".join(names[:EVIDENCE_PREVIEW_LIMIT])
+    remainder = len(names) - EVIDENCE_PREVIEW_LIMIT
+    if remainder > 0:
+        listed = f"{listed} and {remainder} more"
+    return f" This run could not read {listed}, so the result does not cover {'them' if len(names) > 1 else 'it'}."
+
+
+def unread_workflow_degradation(
+    workflows: Any,
+    *,
+    claim: str,
+    remediation: str,
+) -> EvalOutcome | None:
+    """Refuse to claim absence when some workflow was never read.
+
+    ADR-045: a control that cannot read its evidence answers ``manual-review-required``, and
+    it answers that everywhere rather than in the places somebody remembered. A file refused
+    by the size cap is not a file that parsed badly -- nothing in it was seen, so a sentence
+    like "no X detected in workflows" is a statement about something the control did not
+    check.
+
+    This exists because the size cap introduced a second meaning for "this file did not make
+    it through", and the controls that predate it read the older, narrower one. Measured
+    before the fix: the same repository with the same dangerous workflow reported
+    ``pull_request_target detected`` at 131 bytes and ``No pull_request_target detected`` with
+    ``--fail-on fail`` exiting 0 at 1.4 MiB, with only the file's padding changed.
+
+    Returns ``None`` when every workflow was read, which is every ordinary target -- so a
+    caller that adds this check keeps its existing behaviour untouched.
+    """
+
+    unread = getattr(workflows, "unread_paths", None)
+    if not unread:
+        return None
+    names = ", ".join(sorted({p.name for p in unread}))
+    return EvalOutcome(
+        status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+        reason=(
+            f"{claim} could not be established: {names} was not read "
+            "(refused by the input size cap, or unreadable), so its contents were never scanned."
+        ),
+        remediation=remediation,
+        evidence_sources=[str(p.resolve()) for p in unread],
+        confidence="low",
+    )
+
+
+def preview_evidence_paths(paths: Iterable[Path], limit: int = EVIDENCE_PREVIEW_LIMIT) -> list[str]:
+    """Resolved evidence paths, de-duplicated in first-seen order and capped at ``limit``.
+
+    Several findings can share one file -- ``broad_job_permissions`` records one entry per
+    job -- and repeating that file in the reference list is noise rather than evidence.
+    First-seen order is stable because the workflow walk is sorted.
+    """
+
+    seen: dict[str, None] = {}
+    for path in paths:
+        seen.setdefault(str(path.resolve()), None)
+        if len(seen) >= limit:
+            break
+    return list(seen)
 
 
 def _branch_protection_schema() -> dict[str, Any]:
@@ -290,13 +419,20 @@ def _exists_ci_readme(repo: Path) -> bool:
 
 
 def _has_changelog(repo: Path) -> bool:
-    names = [
-        repo / "CHANGELOG.md",
-        repo / "CHANGES.md",
-        repo / "docs" / "CHANGELOG.md",
-        repo / _GITHUB_DIR / "RELEASE.md",
-    ]
-    return any(p.is_file() for p in names)
+    """Case-insensitive on purpose: a changelog is a convention, not a platform contract.
+
+    No forge assigns meaning to this filename, every changelog tool accepts either casing,
+    and matching case-sensitively made the answer depend on the filesystem -- `changelog.md`
+    counted on Windows and did not on the Linux runner.
+    """
+
+    candidates = (
+        (repo, "CHANGELOG.md"),
+        (repo, "CHANGES.md"),
+        (repo / "docs", "CHANGELOG.md"),
+        (repo / _GITHUB_DIR, "RELEASE.md"),
+    )
+    return any(_file_named_any_case(directory, name) is not None for directory, name in candidates)
 
 
 # Build-instructions signal (OSPS-DO-07): a build-tool entrypoint, a dedicated
@@ -327,7 +463,7 @@ _BUILD_DOC_CANDIDATES = (
     "docs/development.md",
 )
 _BUILD_HEADING_PATTERN = re.compile(
-    r"(?im)^\s{0,3}#{1,6}\s*"
+    r"(?im)^[^\S\n]{0,3}#{1,6}[^\S\n]*"
     r"(building|build from source|installation|install(?:ing| from source)?|"
     r"from source|compiling|compile|development setup|getting started|setup|how to build)\b"
 )
@@ -348,7 +484,7 @@ def _has_build_instructions(repo: Path) -> bool:
         if not path.is_file():
             continue
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = capped_repo_text(path)
         except OSError:
             continue
         if _BUILD_HEADING_PATTERN.search(text):
@@ -366,15 +502,72 @@ def _has_license(repo: Path) -> bool:
     return False
 
 
-def _has_codeowners(repo: Path) -> bool:
-    return (repo / "CODEOWNERS").is_file() or (repo / _GITHUB_DIR / "CODEOWNERS").is_file()
+def _dir_entries(directory: Path) -> dict[str, Path]:
+    """Files directly inside *directory*, keyed by their exact name on disk.
+
+    Empty when the directory cannot be listed, which is the same answer a missing file
+    gives -- callers decide what that means for their control.
+    """
+
+    try:
+        return {p.name: p for p in sorted(directory.iterdir()) if p.is_file()}
+    except OSError:
+        return {}
+
+
+def _file_named_exactly(directory: Path, name: str) -> Path | None:
+    """The file called *name*, matched case-sensitively on every filesystem.
+
+    ``(directory / name).is_file()`` cannot promise this. NTFS and APFS answer without
+    regard to case, so a repository holding `codeowners` was told it had one on the
+    maintainer's laptop and told it had none on the Linux runner gating the same pull
+    request -- a verdict that depended on where the kit ran, which is the one thing a
+    verdict may not depend on. Listing the directory gives the same answer everywhere.
+    """
+
+    return _dir_entries(directory).get(name)
+
+
+def _file_named_any_case(directory: Path, name: str) -> Path | None:
+    """The file called *name* ignoring case, on every filesystem -- Linux included.
+
+    The counterpart of ``_file_named_exactly``, for names the platform itself matches
+    without regard to case. Same reason, opposite direction: on a case-sensitive
+    filesystem a bare ``.is_file()`` under-reports, and the answer again depends on the
+    host rather than on the repository.
+
+    Deterministic when several casings exist at once (possible on Linux): entries are
+    sorted, so the first is always the same one.
+    """
+
+    lowered = name.lower()
+    for entry_name, path in _dir_entries(directory).items():
+        if entry_name.lower() == lowered:
+            return path
+    return None
+
+
+def _codeowners_file(repo: Path) -> Path | None:
+    """Return the CODEOWNERS path GitHub would use, or ``None`` when there is none.
+
+    GitHub looks in ``.github/``, the repository root and ``docs/``, in that order, and uses
+    the first file it finds -- the rest are ignored entirely. The order is part of the
+    answer, not a detail: a repository holding a working ``.github/CODEOWNERS`` and an empty
+    one at the root has code owners, because GitHub never reads the second file.
+    """
+
+    for directory in (repo / _GITHUB_DIR, repo, repo / "docs"):
+        found = _file_named_exactly(directory, "CODEOWNERS")
+        if found is not None:
+            return found
+    return None
 
 
 def _read_security(repo: Path) -> str | None:
     for name in (_SECURITY_MD, "security.md"):
         p = repo / name
         if p.is_file():
-            return p.read_text(encoding="utf-8", errors="replace")
+            return capped_repo_text(p)
     return None
 
 
@@ -450,6 +643,32 @@ def _gov_disc_013_private_reporting_signals(lower: str) -> bool:
     return div_pt and any(x in lower for x in ("privad", "privat", "canal", "email", _MAILTO, _SECURITY_AT))
 
 
+#: The ``release:`` key at the start of a line, with the repetitions BOUNDED.
+#:
+#: This was ``(^|\n)\s*release\s*:`` and it was quadratic, because ``\s`` matches a newline:
+#: on a document of N blank lines the engine tries the anchor at each line start and walks
+#: the whitespace of every line before it. Measured on this tree, CPU time for one search
+#: over a document of blank lines:
+#:
+#:      8000 lines    58.59 ms     16000 lines   429.69 ms   x7.33
+#:     32000 lines  1796.88 ms     64000 lines  7156.25 ms   x3.98
+#:
+#: End to end that is roughly 648 seconds for a 900 KiB workflow, INSIDE the 1 MiB cap --
+#: so the cap did not help, because quadratic cost arrives long before a size limit does.
+#: The bounded form costs 1.22 ms at 64000 lines, 5860x less, and the curve is x1.95.
+#:
+#: Two earlier sweeps reported this file clean. The first filtered on the MULTILINE flag,
+#: and this pattern carried neither the flag nor the inline ``(?m)`` -- it anchored with an
+#: explicit newline alternation instead. The second only looked at module-level literals,
+#: and this one was built inline inside the function below. It is a module constant now so
+#: that both shapes of sweep can see it.
+#:
+#: Equivalence is not an argument here, it is measured: over 60000 generated documents whose
+#: alphabet includes form feed, vertical tab, no-break space, em space and CRLF, the two
+#: patterns agree on every one. A narrower ``[ \t]*`` would have diverged on those.
+_RELEASE_KEY_RE = re.compile(r"(?m)^[^\S\n]{0,40}release[^\S\n]{0,20}:")
+
+
 def _github_workflow_raw_suggests_release_or_deploy(raw: str) -> bool:
     """Whether a workflow looks like it releases or deploys, from its text.
 
@@ -459,7 +678,7 @@ def _github_workflow_raw_suggests_release_or_deploy(raw: str) -> bool:
 
     stripped = strip_yaml_comments(raw)
     lower = stripped.lower()
-    if re.search(r"(^|\n)\s*release\s*:", stripped) or re.search(r"\bon\s*:\s*release\b", lower):
+    if _RELEASE_KEY_RE.search(stripped) or re.search(r"\bon\s*:\s*release\b", lower):
         return True
     push_main = "push" in lower and ("branches:" in lower or "branches :" in lower)
     push_main = push_main and ("main" in lower or "master" in lower)
@@ -478,7 +697,7 @@ def _github_workflow_raw_suggests_release_or_deploy(raw: str) -> bool:
 def _any_github_workflow_suggests_release_or_deploy(ctx: EvalContext) -> bool:
     for p in ctx.workflows.workflow_paths:
         with contextlib.suppress(OSError):
-            if _github_workflow_raw_suggests_release_or_deploy(p.read_text(encoding="utf-8", errors="replace")):
+            if _github_workflow_raw_suggests_release_or_deploy(capped_repo_text(p)):
                 return True
     return False
 
@@ -505,7 +724,7 @@ def _workflow_text_has_long_lived_cloud_secret(text: str) -> bool:
 
 
 _REUSABLE_WORKFLOW_USES_LINE = re.compile(
-    r"^\s*uses:\s*([^\s#]+)",
+    r"^[^\S\n]*uses:\s*([^\s#]+)",
     re.MULTILINE | re.IGNORECASE,
 )
 
@@ -578,8 +797,23 @@ def _reusable_workflow_uses_from_strings(uses_values: list[str]) -> list[str]:
 
 def _parse_branch_protection_evidence(evidence: Path) -> EvalOutcome:
     """Validate and interpret a branch-protection evidence file."""
+    # `capped_evidence_text` returns "" past the ceiling, which parses as `null` and used to
+    # fall into the non-object branch below: a valid file one byte over 5 MiB was reported as
+    # "root must be a JSON object". Say what is actually wrong, as `validate_json_evidence` does.
+    oversize = oversize_reason(evidence, MAX_EVIDENCE_BYTES, label="Branch protection evidence")
+    if oversize is not None:
+        return EvalOutcome(
+            status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+            reason=oversize,
+            remediation=(
+                "Keep .oss-policy-kit/evidence/branch-protection.json under the 5 MiB evidence "
+                "limit; regenerate it per the evidence schema."
+            ),
+            evidence_sources=[str(evidence.resolve())],
+            confidence="low",
+        )
     try:
-        data = json.loads(evidence.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(evidence) or "null")
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return EvalOutcome(
             status=ControlStatus.MANUAL_REVIEW_REQUIRED,
@@ -700,7 +934,7 @@ def _lockfile_has_content(path: Path) -> bool:
     if not path.is_file():
         return False
     with contextlib.suppress(OSError):
-        return bool(path.read_text(encoding="utf-8", errors="replace").strip())
+        return bool(capped_repo_text(path).strip())
     return False
 
 
@@ -713,7 +947,7 @@ def _python_lock_or_pins(repo: Path) -> bool:
     if req.is_file():
         body = ""
         with contextlib.suppress(OSError):
-            body = req.read_text(encoding="utf-8", errors="replace")
+            body = capped_repo_text(req)
         return bool(_PIN_REQ_PIN.search(body))
     return False
 
@@ -810,7 +1044,85 @@ def _azure_governance_evidence_dict(ctx: EvalContext) -> dict[str, Any] | None:
 
 
 _SCORECARD_MIN_SCORE = 5.0
-_DOCKER_FROM_RE = re.compile(r"^FROM\s+(\S+)", re.MULTILINE)
+# `FROM [--flag[=value] ...] <image> [AS <stage>]`, as Docker actually parses it.
+#
+# Dockerfile instruction keywords are case-insensitive and may be indented, and the previous
+# pattern (`^FROM\s+(\S+)`, MULTILINE) accepted neither: `from alpine:3.19` and an indented
+# `FROM alpine:3.19` are ordinary Dockerfiles that produced a PASS claiming every base image
+# was digest-pinned. Its sibling in `evaluators_containers.py` already had both flags.
+#
+# The flag group is the other half. `FROM --platform=$BUILDPLATFORM alpine@sha256:...` is a
+# pinned multi-arch build, and capturing the first token after FROM captured the flag, which
+# has no `@sha256:` in it, so a correctly pinned Dockerfile was failed.
+#
+# Quantifiers are bounded because this pattern runs over target text (see
+# `workflow_parser.py`). `\S` and `[ \t]` are disjoint, so the flag group cannot backtrack
+# into itself. The capture stays `(\S+)` rather than the sibling's `([^\n]+)$`: this caller
+# compares the ref against `scratch`, and `FROM scratch AS base` must match it.
+_DOCKER_FROM_RE = re.compile(
+    r"^[ \t]{0,200}FROM[ \t]{1,200}(?:--\S{1,200}[ \t]{1,200}){0,8}(\S{1,1000})",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+#: The same line, plus the optional ``AS <stage>`` that names it. Kept separate from
+#: ``_DOCKER_FROM_RE`` because adding a group there would change what ``findall`` returns for
+#: every existing caller. Bounded repetition throughout: this runs over target text.
+_DOCKER_FROM_STAGE_RE = re.compile(
+    r"^[ \t]{0,200}FROM[ \t]{1,200}(?:--\S{1,200}[ \t]{1,200}){0,8}(\S{1,1000})"
+    r"(?:[ \t]{1,200}AS[ \t]{1,200}(\S{1,200}))?",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+class DockerFrom(NamedTuple):
+    """One ``FROM`` line, with stage references resolved.
+
+    ``ref`` is what was written. ``resolved`` is the registry image it ends up meaning, which
+    differs only when ``ref`` names an earlier stage. ``names_a_stage`` says which case this
+    is, so a control can ask the question it actually cares about.
+    """
+
+    ref: str
+    resolved: str
+    names_a_stage: bool
+
+
+def docker_from_instructions(content: str) -> list[DockerFrom]:
+    """Every ``FROM`` in *content*, in file order, with stage names resolved to real images.
+
+    ``FROM base`` is not a pull. Docker resolves the name against the stages declared earlier
+    in the same file and only falls through to a registry when nothing matches. Reading every
+    ref as an image made ``CONT-IMAGE-001`` report a fully digest-pinned Dockerfile as
+    unpinned::
+
+        FROM python:3.12-slim@sha256:1234... AS base
+        FROM base AS build
+        FROM base AS runtime
+
+        CONT-IMAGE-001  FAIL  without digest pin: Dockerfile: base; Dockerfile: base.
+
+    Failing a repository that has already done what the control asks is not a conservative
+    error. It is how a control gets waived, and a waived control is one nobody reads again.
+
+    Resolution follows chains, because stages are routinely layered: a stage built ``FROM
+    base`` and then used as ``FROM build`` resolves all the way back to the pinned image. It
+    only ever looks BACKWARD, which is what Docker does -- a name used before it is declared
+    matches no stage and really is a registry reference.
+
+    Case-insensitive on stage names, matching Docker, which lowercases them.
+    """
+
+    out: list[DockerFrom] = []
+    declared: dict[str, str] = {}
+    for match in _DOCKER_FROM_STAGE_RE.finditer(content):
+        ref = match.group(1)
+        stage = match.group(2)
+        target = declared.get(ref.lower())
+        resolved = target if target is not None else ref
+        out.append(DockerFrom(ref=ref, resolved=resolved, names_a_stage=target is not None))
+        if stage:
+            declared[stage.lower()] = resolved
+    return out
 
 
 def _find_dockerfiles(repo: Path) -> list[Path]:
@@ -819,8 +1131,16 @@ def _find_dockerfiles(repo: Path) -> list[Path]:
     return find_dockerfiles(repo)
 
 
-_USER_RE = re.compile(r"^\s*USER\s+(?!0\b)(?!root\b)(\S+)", re.MULTILINE | re.IGNORECASE)
-_ROOT_USER_RE = re.compile(r"^\s*USER\s+(root|0)\s*$", re.MULTILINE | re.IGNORECASE)
+def _find_dockerfiles_capped(repo: Path) -> tuple[list[Path], bool]:
+    """As :func:`_find_dockerfiles`, plus whether the cap hid any file from the caller."""
+
+    from oss_policy_kit.application.evaluators_common import find_dockerfiles_capped
+
+    return find_dockerfiles_capped(repo)
+
+
+_USER_RE = re.compile(r"^[^\S\n]*USER\s+(?!0\b)(?!root\b)(\S+)", re.MULTILINE | re.IGNORECASE)
+_ROOT_USER_RE = re.compile(r"^[^\S\n]*USER\s+(root|0)[^\S\n]*$", re.MULTILINE | re.IGNORECASE)
 _IMAGE_SCAN_TOKENS = (
     "trivy",
     "grype",
@@ -981,14 +1301,16 @@ def _audit_stream_signal_match(repo: Path) -> Path | None:
 
     for rel in _AUDIT_STREAM_SIGNAL_PATHS:
         p = repo / rel
-        if not p.is_file():
+        if not _has_content(p):
+            # `touch .github/audit-log-streaming.yml` used to satisfy three controls. A
+            # configuration file implies intent, and a file holding nothing implies none.
             continue
         # Configuration YAMLs imply intent on their own; doc files require a keyword match
         # so a generic release-readiness.md without an audit-streaming section does not pass.
         if rel.endswith((".yml", ".yaml")):
             return p
         try:
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
         except OSError:
             continue
         if any(kw in text for kw in _AUDIT_STREAM_SIGNAL_KEYWORDS):
@@ -1024,7 +1346,7 @@ def _disclosure_sla_signal_match(repo: Path) -> tuple[Path, str] | None:
         if not p.is_file():
             continue
         try:
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
         except OSError:
             continue
         for kw in _DISCLOSURE_SLA_KEYWORDS:
@@ -1072,11 +1394,115 @@ def _verification_freshness_status(verified_at: str, *, max_age_days: int) -> st
 _SELF_HOSTED_PATTERN = re.compile(r"runs-on\s*:\s*(.+)", re.IGNORECASE)
 
 
-def _workflow_text(path: Path) -> str:
+class RepoText(NamedTuple):
+    """The text of a file the AUDITED repository controls, and whether it was really read.
+
+    Every control that scans a repository file needs the same three things and most of them
+    open-coded two: the bytes, a ceiling, and a decode that honours the encoding the file
+    declares. What none of them had was the fourth: a way to tell "I read it and the signal is
+    not there" apart from "I never read it". Those are different claims, and reporting the first
+    for the second is how a control states an absence about a file nobody opened.
+    """
+
+    #: The decoded text, or ``""`` when nothing legible came back.
+    text: str
+    #: Nothing usable was read. A control concluding from absence must withdraw, per ADR-045.
+    unread: bool
+    #: Operator-facing reason, for the withdrawal message. ``""`` when the file was read.
+    why: str
+
+
+def read_repo_text(path: Path, *, max_bytes: int = MAX_CI_CONFIG_BYTES, label: str = "File") -> RepoText:
+    """Read a repository-controlled file the way a control is allowed to read one.
+
+    Three refusals, each of which used to be an unbounded or silent read somewhere:
+
+    * **over the ceiling** -- the audited repository decides this file's size, and before the
+      cap existed it also decided how long the audit ran. ``oversize_reason`` is checked before
+      the bytes are touched, because a cap applied after the read has already paid for it.
+    * **unreadable bytes** -- a permission error, a directory where a file was expected, a
+      broken link. ``bad_input_detail`` rather than ``str(exc)``, which appends the resolved
+      filename and would publish the host layout into a report (M-002).
+    * **an encoding this reader cannot honour** -- see ``DecodedSource.wide_unhonoured``. The
+      text would be mojibake, and mojibake is indistinguishable from an absent signal.
+
+    Anything else is read, including a file whose bytes lost a character to the replacement
+    decode: that is a lossy read of a legible file, the structure around the loss survives, and
+    a control is still entitled to its verdict.
+    """
+
+    oversize = oversize_reason(path, max_bytes, label=label)
+    if oversize is not None:
+        return RepoText("", True, oversize)
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        data = path.read_bytes()
+    except OSError as exc:
+        return RepoText("", True, bad_input_detail(exc))
+    read = decode_source_detail(data)
+    if read.wide_unhonoured:
+        return RepoText("", True, f"{label} declares a wide encoding this reader could not decode: {path.name}")
+    return RepoText(read.text, False, "")
+
+
+def capped_repo_bytes(path: Path, *, max_bytes: int = MAX_CI_CONFIG_BYTES, label: str = "File") -> bytes:
+    """The bytes of a repository-controlled file, refused past *max_bytes*.
+
+    The bytes counterpart of :func:`capped_repo_text`, for readers that decode themselves --
+    ``ast.parse`` honouring a PEP 263 line, ``decode_source`` honouring a BOM. Same contract:
+    **OSError still propagates**, and only the ceiling is added. An over-cap file reads as empty,
+    which is the answer these readers already give for a file with nothing usable in it.
+    """
+
+    if oversize_reason(path, max_bytes, label=label) is not None:
+        return b""
+    return path.read_bytes()
+
+
+def capped_repo_text(path: Path, *, max_bytes: int = MAX_CI_CONFIG_BYTES, label: str = "File") -> str:
+    """The text of a repository-controlled file, refused past *max_bytes*.
+
+    The narrow sibling of :func:`read_repo_text`, for the reads that already existed. It keeps
+    ``read_text``'s contract exactly -- **OSError still propagates** -- and adds only the ceiling.
+    That distinction is not cosmetic: several controls here tell "unreadable" apart from "empty"
+    by catching the exception, and a helper that swallows it silently converts a withdrawal back
+    into the false absence this project keeps fixing. Retrofitting ``read_repo_text`` over those
+    call sites broke twenty tests that were, correctly, asserting exactly that.
+
+    Why the ceiling matters at all: the audited repository writes these files, and in CI against
+    a fork an attacker writes them. Before the cap, that repository decided how long its own
+    audit ran. ``MAX_CI_CONFIG_BYTES`` is 1 MiB, generous for any README, SECURITY.md, workflow
+    or Dockerfile, and an over-cap file reads as empty rather than as an error -- the same answer
+    the scanners have always given for a file with nothing usable in it.
+
+    ``decode_source`` rather than a bare UTF-8 read, so a file in the encoding it declares is
+    honoured. That is additive: every input reads at least as well as it did before.
+    """
+
+    if oversize_reason(path, max_bytes, label=label) is not None:
+        return ""
+    return decode_source(path.read_bytes())
+
+
+def _workflow_text(path: Path) -> str:
+    """The workflow's text, or ``""`` when nothing legible came back.
+
+    Routed through ``decode_source`` rather than a bare UTF-8 read for the reason that primitive
+    exists: YAML 1.2 requires UTF-16 and UTF-32 support, so a workflow saved that way is a
+    workflow, and reading it as UTF-8 produced mojibake in which no ``runs-on:`` exists. Measured
+    before this change, on a push-triggered workflow declaring ``runs-on: [self-hosted, linux]``
+    written UTF-16: GH-RUNNER-062 moved from manual-review-required to PASS, "No self-hosted
+    runners detected in workflows".
+
+    ``""`` for a wide file this reader cannot honour, which is the same answer an unreadable file
+    already gave. The emptiness is not the whole fix -- a caller that concludes an absence from
+    it is still wrong -- so ``_self_hosted_workflow_paths`` reports those paths separately.
+    """
+
+    try:
+        read = decode_source_detail(capped_repo_bytes(path, label="Workflow"))
     except OSError:
         return ""
+    return "" if read.wide_unhonoured else read.text
 
 
 def _classify_self_hosted_runner(text: str) -> tuple[bool, bool]:
@@ -1100,24 +1526,40 @@ def _classify_self_hosted_runner(text: str) -> tuple[bool, bool]:
     return is_self, is_ephemeral
 
 
-def _self_hosted_workflow_paths(repo: Path) -> tuple[list[Path], list[Path]]:
-    """Return (all_self_hosted_paths, paths_marked_ephemeral) by raw scanning workflow YAMLs."""
+def _self_hosted_workflow_paths(repo: Path) -> tuple[list[Path], list[Path], list[Path]]:
+    """Return (all_self_hosted, marked_ephemeral, unread) by raw scanning workflow YAMLs.
+
+    The third list is the point of the signature. An empty ``all_self_hosted`` used to mean two
+    different things -- every workflow was read and none uses a self-hosted runner, or some
+    workflow was never legible -- and the control downstream reported the first for both.
+    """
 
     wf_dir = repo / _GITHUB_DIR / "workflows"
     if not wf_dir.is_dir():
-        return [], []
+        return [], [], []
     all_self: list[Path] = []
     ephemeral_self: list[Path] = []
+    unread: list[Path] = []
     for yml in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))):
-        text = _workflow_text(yml)
+        # ``read_repo_text`` rather than the capped reader: this loop has to tell "the file was
+        # refused" apart from "the file is empty", and only the reporting reader carries that.
+        # A file over the ceiling decodes to "" through the capped reader and would otherwise be
+        # counted as a workflow that declares no runner, which is the absence claim this whole
+        # function exists to stop making.
+        candidate = read_repo_text(yml, label="Workflow")
+        if candidate.unread:
+            unread.append(yml)
+            continue
+        text = candidate.text
         if not text:
+            # A genuinely empty workflow declares no runner. That is a real absence, not a gap.
             continue
         is_self, is_ephemeral = _classify_self_hosted_runner(text)
         if is_self:
             all_self.append(yml)
             if is_ephemeral:
                 ephemeral_self.append(yml)
-    return all_self, ephemeral_self
+    return all_self, ephemeral_self, unread
 
 
 _RELEASE_ARCHIVE_SIGNAL_PATHS: tuple[str, ...] = (
@@ -1139,12 +1581,12 @@ _RELEASE_ARCHIVE_KEYWORDS: tuple[str, ...] = (
 def _release_archive_signal_match(repo: Path) -> Path | None:
     for rel in _RELEASE_ARCHIVE_SIGNAL_PATHS:
         p = repo / rel
-        if not p.is_file():
+        if not _has_content(p):
             continue
         if rel.endswith((".yml", ".yaml")):
             return p
         try:
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
         except OSError:
             continue
         if any(kw in text for kw in _RELEASE_ARCHIVE_KEYWORDS):
@@ -1175,7 +1617,7 @@ def _load_sarif_runs(sarif_path: Path) -> tuple[list[Any] | None, str | None]:
     if oversize is not None:
         return None, oversize
     try:
-        raw = sarif_path.read_text(encoding="utf-8")
+        raw = sarif_path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         return None, f"Could not read SARIF file: {bad_input_detail(exc)}."
     except UnicodeDecodeError as exc:
@@ -1184,7 +1626,7 @@ def _load_sarif_runs(sarif_path: Path) -> tuple[list[Any] | None, str | None]:
         return None, "Could not parse SARIF JSON: document is too deeply nested."
     try:
         doc = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         return None, f"Could not parse SARIF JSON: {bad_input_detail(exc)}."
     except RecursionError:
         return None, "Could not parse SARIF JSON: document is too deeply nested."
@@ -1231,6 +1673,17 @@ def _sarif_rule_levels(run: dict[str, Any]) -> dict[str, str]:
     return rule_levels
 
 
+def _sarif_rule_scores(run: dict[str, Any]) -> dict[str, Any]:
+    """Map ``ruleId -> security-severity`` for one SARIF run: a CVSS score, as the scanner wrote it."""
+
+    rules = as_mapping(as_mapping(run.get("tool")).get("driver")).get("rules")
+    return {
+        str(rule.get("id")): as_mapping(rule.get("properties")).get("security-severity")
+        for rule in (rules if isinstance(rules, list) else [])
+        if isinstance(rule, dict)
+    }
+
+
 def _count_sarif_run(run: dict[str, Any], rule_levels: dict[str, str], counts: dict[str, int]) -> None:
     """Tally one run's result levels into ``counts`` (in place)."""
 
@@ -1250,11 +1703,29 @@ def _count_sarif_run(run: dict[str, Any], rule_levels: dict[str, str], counts: d
         counts[level] += 1
 
 
+def _sarif_runs_hold_results(runs: list[Any]) -> bool:
+    """True when every run says what its scan found.
+
+    A run with no ``results`` did not report what it found, which is not the same as finding
+    nothing. ``null`` is a clean scan: gitleaks 8.0 and 8.2 write it where 8.10 and later write ``[]``.
+    """
+
+    results = [as_mapping(run).get("results", "absent") for run in runs]
+    return bool(runs) and all(
+        found is None or (isinstance(found, list) and all(isinstance(result, dict) for result in found))
+        for found in results
+    )
+
+
 def _parse_sarif_findings(
     sarif_path: Path,
 ) -> tuple[dict[str, int] | None, str | None]:
     """Return ({"error": int, "warning": int, "note": int, "none": int}, None)
     on success, or (None, error_message) on parse failure.
+
+    A file that parses but does not hold the results of every run returns both: the
+    findings that could be counted still block, and the message says why a count of
+    zero is not a clean scan.
 
     SARIF 2.1.0 result-level levels are: error, warning, note, none. When a
     result omits ``level``, the rule's ``defaultConfiguration.level`` applies
@@ -1268,6 +1739,8 @@ def _parse_sarif_findings(
     for run in runs:
         if isinstance(run, dict):
             _count_sarif_run(run, _sarif_rule_levels(run), counts)
+    if not _sarif_runs_hold_results(runs):
+        return counts, "SARIF has no scan results, or has a run without them, so a clean scan cannot be confirmed."
     return counts, None
 
 
@@ -1285,7 +1758,8 @@ def _eval_sarif_adapter(
     Returns:
 
     - ``manual-review-required`` if the evidence file is missing.
-    - ``manual-review-required`` if SARIF parsing fails.
+    - ``manual-review-required`` if SARIF parsing fails, or if nothing blocks and
+      the file does not hold the results of every run.
     - ``fail`` if ``fail_on_error`` and there is at least one ``error``-level
       finding (or any finding when ``fail_on_warning=True``).
     - ``pass`` otherwise, surfacing the counts in ``reason``.
@@ -1303,7 +1777,7 @@ def _eval_sarif_adapter(
             confidence="medium",
         )
     counts, err = _parse_sarif_findings(evidence)
-    if err is not None or counts is None:
+    if counts is None:
         return EvalOutcome(
             status=ControlStatus.MANUAL_REVIEW_REQUIRED,
             reason=err or f"{tool_name} SARIF parse failed.",
@@ -1336,6 +1810,14 @@ def _eval_sarif_adapter(
             evidence_sources=[str(evidence.resolve())],
             confidence="high",
             evidence_collection_method=EvidenceCollectionMethod.MANUAL,
+        )
+    if err is not None:
+        return EvalOutcome(
+            status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+            reason=f"{tool_name} {err}",
+            remediation=f"Re-run a current version of {tool_name} and re-attach its SARIF to {evidence_relpath}.",
+            evidence_sources=[str(evidence.resolve())],
+            confidence="low",
         )
     return EvalOutcome(
         status=ControlStatus.PASS,
@@ -1398,7 +1880,7 @@ def _parse_zizmor_severity_properties(
     if oversize is not None:
         return None, oversize
     try:
-        raw = sarif_path.read_text(encoding="utf-8")
+        raw = sarif_path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         return None, f"Could not read SARIF file: {bad_input_detail(exc)}."
     try:
@@ -1436,7 +1918,7 @@ def _scan_gitlab_pipelines(ctx: EvalContext, hints: tuple[str, ...]) -> list[Pat
     matched: list[Path] = []
     for p in ctx.gitlab_ci.pipeline_paths:
         with contextlib.suppress(OSError):
-            text = strip_yaml_comments(p.read_text(encoding="utf-8", errors="replace")).lower()
+            text = strip_yaml_comments(capped_repo_text(p)).lower()
             if any(h in text for h in hints):
                 matched.append(p)
     return matched
@@ -1602,7 +2084,7 @@ def _documents_section(path: Path, headings: tuple[str, ...]) -> bool:
     """True when ``path`` carries one of ``headings`` as a real heading with something under it."""
 
     with contextlib.suppress(OSError):
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = capped_repo_text(path)
         return any(any(hint in title for hint in headings) and body.strip() for title, body in _markdown_sections(text))
     return False
 
@@ -1624,7 +2106,7 @@ def _scan_readme_for_section(repo: Path, hints: tuple[str, ...]) -> Path | None:
         if not p.is_file():
             continue
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
             if any(h in text for h in hints):
                 return p
     return None
@@ -1747,7 +2229,7 @@ def _raw_text_mentions(path: Path, hints: tuple[str, ...]) -> bool:
     """
 
     with contextlib.suppress(OSError):
-        text = path.read_text(encoding="utf-8", errors="replace").lower()
+        text = capped_repo_text(path).lower()
         return any(hint in text for hint in hints)
     return False
 
@@ -1961,7 +2443,7 @@ def _iter_ai_agent_text_files(repo: Path) -> list[Path]:
 
 def _read_lower(path: Path) -> str:
     with contextlib.suppress(OSError):
-        return path.read_text(encoding="utf-8", errors="replace").lower()
+        return capped_repo_text(path).lower()
     return ""
 
 
@@ -2199,10 +2681,26 @@ def _has_content(path: Path) -> bool:
     Existing is not the same as being there: a zero-byte or whitespace-only artifact is the shape
     of a file someone created and never filled in. A file that cannot be read answers False --
     the kit has not seen content, so it must not claim any.
+
+    This helper existed before the controls below used it, which is the whole defect. Measured
+    on the tree at v10.0.22, one zero-byte file per repository and nothing else:
+
+        DEP-UPDATE-001        renovate.json                   -> PASS  (assurance=deterministic)
+        CRA-ART14-CSAF-001    .well-known/csaf                -> PASS
+        LLM-AI-ACT-003        risk-management.md              -> PASS
+        SEC-FUZZ-001          fuzz/target_fuzz.go             -> PASS
+        AGENT-ASI-GOAL-001    prompts/system.md               -> PASS
+        AUDIT-STREAM-060      .github/audit-log-streaming.yml -> PASS
+        SLSA-SRC-005          (same)                          -> PASS
+        SLSA-SRC-008          (same)                          -> PASS
+        RELEASE-ARCHIVE-063   RELEASE_ARCHIVAL.md             -> PASS
+
+    ``touch`` is the cheapest way there is to pass a control, and two of those nine are
+    catalogued ``assurance: evidence-backed``, which promises more than a path existing.
     """
 
     with contextlib.suppress(OSError):
-        return path.is_file() and bool(path.read_text(encoding="utf-8", errors="replace").strip())
+        return path.is_file() and bool(capped_repo_text(path).strip())
     return False
 
 
@@ -2224,7 +2722,7 @@ def _toml_document(path: Path) -> dict[str, Any] | None:
     """The parsed TOML mapping, or ``None`` when the file cannot be read or parsed."""
 
     with contextlib.suppress(OSError, tomllib.TOMLDecodeError):
-        return tomllib.loads(decode_source(path.read_bytes()))
+        return tomllib.loads(capped_repo_text(path))
     return None
 
 
@@ -2433,7 +2931,7 @@ def _requirements_names(path: Path) -> set[str] | None:
 
     with contextlib.suppress(OSError):
         declared: set[str] = set()
-        for raw in decode_source(path.read_bytes()).splitlines():
+        for raw in capped_repo_text(path).splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
@@ -2468,7 +2966,7 @@ def _package_json_names(path: Path) -> set[str] | None:
     """
 
     with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = json.loads(decode_source(path.read_bytes()))
+        data = json.loads(capped_repo_text(path))
         if not isinstance(data, dict):
             return None
         names: set[str] = set()
@@ -2518,8 +3016,8 @@ def _update_config_names(path: Path) -> set[str] | None:
         # falls back to scanning raw text. A BOM'd ``renovate.json`` naming an SDK only in prose
         # therefore PASSED, which is the comment-decides-the-verdict behaviour a fix removed.
         # PyYAML tolerates the mark, so only the JSON half was ever affected.
-        text = path.read_text(encoding="utf-8-sig")
-        data = json.loads(text) if path.suffix.lower() == ".json" else yaml.safe_load(text)
+        text = capped_evidence_text(path)
+        data = json.loads(text) if path.suffix.lower() == ".json" else safe_load(text)
         # This reader does not go through ``load_yaml_file``, so it carries the expansion guard
         # itself. Measured before the guard existed: a 360-byte Dependabot file whose aliases
         # expand to 16.8M nodes cost ``_selectors_in`` 7.4 seconds. ``None`` is the reader's
@@ -2577,12 +3075,17 @@ def _find_prompt_registry(repo: Path) -> Path | None:
 
 
 def _codeowners_text(repo: Path) -> tuple[Path, str] | None:
-    for rel in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"):
-        p = repo / rel
-        if p.is_file():
-            text = _read_lower(p)
-            return p, text
-    return None
+    """The CODEOWNERS GitHub would use, lowercased, or ``None`` when there is none.
+
+    The search itself lives in ``_codeowners_file`` so that this reader and GOV-COWN-003
+    cannot disagree about which file decides. They used to: this one listed the repository
+    root before ``.github/``, which is not the order GitHub reads them in.
+    """
+
+    p = _codeowners_file(repo)
+    if p is None:
+        return None
+    return p, _read_lower(p)
 
 
 def _codeowners_covers_prompt_path(repo: Path, prompt_dir: Path) -> tuple[Path, bool] | None:
@@ -2659,15 +3162,66 @@ _LONG_LIVED_PASSWORD_PATTERN = re.compile(
 _NPM_PROVENANCE_PATTERN = re.compile(r"(--provenance\b|provenance:\s*true)", re.IGNORECASE)
 
 
-def _publish_workflows(paths: list[Path]) -> list[Path]:
-    """Return the subset of workflow paths that look like publish workflows."""
+def _publish_workflows(paths: list[Path]) -> tuple[list[Path], list[Path]]:
+    """Return (workflows that look like publish workflows, workflows nobody could read).
+
+    The second list is what makes the first honest. Discovery here is a keyword scan, so a
+    workflow that arrives as mojibake matches no keyword and drops out silently -- and five
+    controls then answer "No publish workflow detected" about a repository that publishes.
+
+    Measured before the second list existed, on the `oss-publish-readiness-1` profile over two
+    repositories whose `publish.yml` differed only in its encoding:
+
+        PUBLISH-OIDC-001        FAIL -> NOT_APPLICABLE
+        PUBLISH-OIDC-002        FAIL -> NOT_APPLICABLE
+        PUBLISH-OIDC-003        FAIL -> NOT_APPLICABLE
+        SCANNER-INTEGRITY-001   FAIL -> NOT_APPLICABLE
+        WORM-PUBLISH-SCOPE-001  PASS -> NOT_APPLICABLE
+
+    exit 1 -> exit 0. And `--fail-on degraded`, which this project documents as the operator's
+    conservative setting, does not close it either: it counts `fail` and
+    `manual-review-required`, and every one of those five landed in `not-applicable`.
+    """
+
     out: list[Path] = []
+    unread: list[Path] = []
     for p in paths:
-        with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
-            if any(kw in text for kw in _PUBLISH_KEYWORDS):
-                out.append(p)
-    return out
+        read = read_repo_text(p, label="Workflow")
+        if read.unread:
+            unread.append(p)
+            continue
+        if any(kw in read.text.lower() for kw in _PUBLISH_KEYWORDS):
+            out.append(p)
+    return out, unread
+
+
+def unread_candidates_outcome(unread: list[Path], *, what: str, remediation: str | None = None) -> EvalOutcome | None:
+    """Withdraw a not-applicable that rests on a candidate nobody read, or ``None`` to proceed.
+
+    The counterpart to ``unread_sources_withdrawal`` for controls whose applicability -- not just
+    their verdict -- is decided by scanning files. Answering `not-applicable` is a positive claim
+    about the repository ("this does not apply here"), and a control that reaches it by not
+    finding a keyword in a file it never read has not established it.
+    """
+
+    if not unread:
+        return None
+    names = ", ".join(sorted(p.name for p in unread[:5]))
+    more = f" and {len(unread) - 5} more" if len(unread) > 5 else ""
+    return EvalOutcome(
+        status=ControlStatus.MANUAL_REVIEW_REQUIRED,
+        reason=(
+            f"Whether {what} could not be established: {names}{more} was never read, so the "
+            "files that would have answered it were not scanned."
+        ),
+        remediation=(
+            remediation
+            or "Save the listed file(s) as UTF-8, or as UTF-16/UTF-32 with a byte-order mark, "
+            "keep them under the input size cap, and re-run evaluation."
+        ),
+        evidence_sources=[str(p.resolve()) for p in unread],
+        confidence="low",
+    )
 
 
 _COMMIT_SIGNATURE_HINTS: tuple[str, ...] = (
@@ -2688,7 +3242,7 @@ def _read_first_existing(repo: Path, relpaths: tuple[str, ...]) -> tuple[Path | 
         p = repo / rel
         if p.is_file():
             with contextlib.suppress(OSError):
-                return p, p.read_text(encoding="utf-8", errors="replace").lower()
+                return p, capped_repo_text(p).lower()
     return None, ""
 
 
@@ -2697,7 +3251,7 @@ def _load_ai_system_doc(ctx: EvalContext) -> tuple[dict[str, Any] | None, Path]:
     if not p.is_file():
         return None, p
     with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(p) or "null")
         if isinstance(data, dict):
             return cast(dict[str, Any], data), p
     return None, p
@@ -2705,6 +3259,9 @@ def _load_ai_system_doc(ctx: EvalContext) -> tuple[dict[str, Any] | None, Path]:
 
 def _annex_iv_section(ctx: EvalContext, field: str, label: str, remediation: str) -> EvalOutcome:
     data, p = _load_ai_system_doc(ctx)
+    oversized = oversized_evidence_outcome(p, label="AI system documentation")
+    if oversized is not None:
+        return oversized
     if data is None:
         return EvalOutcome(
             status=ControlStatus.MANUAL_REVIEW_REQUIRED,
@@ -2816,7 +3373,7 @@ def _scan_sarif_epss_kev(
 ) -> SarifEpssKevScan:
     """Scan SARIF ``result.properties`` for KEV flags and high-EPSS findings."""
     try:
-        doc = json.loads(sarif_path.read_text(encoding="utf-8-sig"))
+        doc = json.loads(capped_evidence_text(sarif_path, label="SARIF", limit=MAX_SARIF_BYTES) or "null")
     except BAD_INPUT_ERRORS as exc:
         return SarifEpssKevScan([], [], f"Could not read SARIF: {bad_input_detail(exc)}")
     if not isinstance(doc, dict):
@@ -2842,7 +3399,7 @@ def _branch_protection_evidence(ctx: EvalContext) -> tuple[dict[str, Any] | None
     if not p.is_file():
         return None, p
     with contextlib.suppress(OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        data = json.loads(capped_evidence_text(p) or "null")
         if isinstance(data, dict):
             return cast(dict[str, Any], data), p
     return None, p
@@ -2869,7 +3426,7 @@ def _mcp_applicable(repo: Path) -> tuple[bool, list[Path]]:
         p = repo / rel
         if p.is_file():
             with contextlib.suppress(OSError):
-                text = p.read_text(encoding="utf-8", errors="replace").lower()
+                text = capped_repo_text(p).lower()
                 if any(h in text for h in _MCP_DEP_HINTS):
                     found.append(p)
     if (repo / ".mcp").is_dir():
@@ -2897,7 +3454,7 @@ def _mcp_text_signal(repo: Path, found: list[Path], needles: tuple[str, ...]) ->
         if p.is_dir():
             continue
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
             if any(n in text for n in needles):
                 return p
     return None
@@ -2960,7 +3517,7 @@ def _agentic_signal(
             scan.append(p)
     for p in scan:
         with contextlib.suppress(OSError):
-            text = p.read_text(encoding="utf-8", errors="replace").lower()
+            text = capped_repo_text(p).lower()
             if any(n in text for n in needles):
                 return p
     return None
@@ -2993,6 +3550,8 @@ _SHA_PIN_PATTERN = re.compile(r"@[0-9a-f]{40}\b")
 
 __all__ = [
     "Any",
+    "EVIDENCE_PREVIEW_LIMIT",
+    "unchecked_workflows_note",
     "AwsCiAnalysis",
     "AzurePipelineAnalysis",
     "Callable",
@@ -3005,6 +3564,7 @@ __all__ = [
     "NO_AWS_BUILDSPEC_REASON",
     "NO_AZURE_PIPELINES_REASON",
     "Path",
+    "preview_evidence_paths",
     "ScorecardBundle",
     "UTC",
     "ValidationError",
@@ -3040,6 +3600,7 @@ __all__ = [
     "_DISCLOSURE_SLA_KEYWORDS",
     "_DISTROLESS_MARKERS",
     "_DOCKER_FROM_RE",
+    "docker_from_instructions",
     "_EVIDENCE_EXPIRY_WARN_DAYS",
     "_EVIDENCE_MAX_AGE_DAYS",
     "_GITIGNORE_SECRET_FRAGMENTS",
@@ -3109,6 +3670,7 @@ __all__ = [
     "_branch_protection_evidence",
     "_branch_protection_schema",
     "_codeowners_covers_prompt_path",
+    "_codeowners_file",
     "_codeowners_text",
     "_detect_sbom_format",
     "_detect_sbom_format_and_version",
@@ -3122,8 +3684,11 @@ __all__ = [
     "_evidence_is_api_backed",
     "_evidence_placeholder_outcome",
     "_exists_ci_readme",
+    "_file_named_any_case",
+    "_file_named_exactly",
     "_find_any_text_hint",
     "_find_dockerfiles",
+    "_find_dockerfiles_capped",
     "_find_prompt_registry",
     "_find_sbom_files",
     "_github_provenance_artifact_schema",
@@ -3131,7 +3696,6 @@ __all__ = [
     "_gl_no_pipeline_response",
     "_gov_disc_013_private_reporting_signals",
     "_has_changelog",
-    "_has_codeowners",
     "_has_license",
     "_has_placeholder_security_contact",
     "_is_valid_sha256_digest",
@@ -3181,6 +3745,8 @@ __all__ = [
     "_reusable_workflow_uses_from_strings",
     "_rulesets_schema",
     "_runner_groups_schema",
+    "_sarif_rule_scores",
+    "_sarif_runs_hold_results",
     "_sbom_artifact_digest_strings",
     "_scan_for_llm_sdks",
     "_scan_gitlab_pipelines",
@@ -3209,5 +3775,7 @@ __all__ = [
     "json",
     "load_evidence_schema",
     "load_yaml_file",
+    "unchecked_workflow_paths",
+    "unread_workflow_degradation",
     "re",
 ]

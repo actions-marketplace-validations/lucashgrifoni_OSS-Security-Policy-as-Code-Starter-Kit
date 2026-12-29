@@ -29,6 +29,12 @@ from typing import Any
 import yaml
 
 from oss_policy_kit.application.clock import report_generated_at
+from oss_policy_kit.application.input_limits import (
+    MAX_CI_CONFIG_BYTES,
+    KitSafeLoader,
+    oversize_reason,
+    path_free_error_text,
+)
 from oss_policy_kit.application.reporting import _sanitize_target_path_for_payload
 from oss_policy_kit.infrastructure.fs_walk import walk_matching_files
 from oss_policy_kit.infrastructure.scan_deadline import TIMEOUT_DIAGNOSTIC, ScanDeadline
@@ -40,6 +46,11 @@ EVIDENCE_SCHEMA_VERSION = "oss-policy-kit/evidence/iac-cfn/v1"
 EVIDENCE_FILENAME = "iac-cfn.json"
 DEFAULT_TIMEOUT_SECONDS = 120
 DEFAULT_INCLUDE_GLOBS: tuple[str, ...] = ("**/*.yaml", "**/*.yml", "**/*.json", "**/*.template")
+
+#: Value of ``diagnostics.parse_errors[].resembles`` on a file that would not parse and
+#: still reads as a CloudFormation template. This scanner has always made that distinction
+#: -- it is what ``CfnParseError`` means -- and this only writes it down.
+RESEMBLES_TEMPLATE = "cloudformation-template"
 
 _SKIP_DIRS: frozenset[str] = frozenset(
     {".git", ".terraform", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".oss-policy-kit"}
@@ -119,7 +130,7 @@ def _walk_candidate_files(
     return walk_matching_files(repo_root, include_globs, exclude_globs, _SKIP_DIRS)
 
 
-class _CfnSafeLoader(yaml.SafeLoader):
+class _CfnSafeLoader(KitSafeLoader):
     """SafeLoader that tolerates CloudFormation short-form intrinsics like ``!Ref``."""
 
 
@@ -211,6 +222,11 @@ def _load_cfn(path: Path) -> dict[str, Any] | None:
     # that failed the `_looks_like_cfn` sniff below and left through the *not a template*
     # door; refusing it outright instead degraded whole control families on repositories
     # that merely contain a UTF-16 appsettings.json and no CloudFormation at all.
+    oversize = oversize_reason(path, MAX_CI_CONFIG_BYTES, label="Template")
+    if oversize is not None:
+        # `_load_cfn` already raises only for files that sniffed as a template, so the caller
+        # records this the same way it records a syntax error -- as a template it could not read.
+        raise CfnParseError(oversize)
     text = decode_source(path.read_bytes())
     if path.suffix.lower() == ".json":
         try:
@@ -629,7 +645,15 @@ def run_scan(
         try:
             tpl = _load_cfn(f)
         except (OSError, CfnParseError) as exc:
-            parse_errors.append({"file": _normalize_target(repo_root, f), "error": str(exc)})
+            # Not `str(exc)`: for the OSError it ends with the absolute path `file` was just
+            # made relative to keep out of this committed evidence file (M-002).
+            entry = {"file": _normalize_target(repo_root, f), "error": path_free_error_text(exc)}
+            if isinstance(exc, CfnParseError):
+                # `_load_cfn` raises this only when `_looks_like_cfn_text` held, so the file
+                # was read and read as a template. An OSError is the other case: nothing was
+                # obtained, so nothing can be said about what it was.
+                entry["resembles"] = RESEMBLES_TEMPLATE
+            parse_errors.append(entry)
             continue
         files_read += 1
         if tpl is None:

@@ -16,8 +16,11 @@ from oss_policy_kit.application.cli_output import FailOnPolicy, fail_on_violated
 from oss_policy_kit.application.clock import report_generated_at
 from oss_policy_kit.application.engine import evaluate_repository
 from oss_policy_kit.application.evaluators_common import as_mapping
+from oss_policy_kit.application.input_limits import long_path_note
 from oss_policy_kit.application.loader import load_catalog, load_profile_by_id, merge_kit_root
 from oss_policy_kit.application.reporting import (
+    _md_code,
+    _md_line,
     _sanitize_target_path_for_payload,
     compute_priority_insights,
     report_to_dict,
@@ -114,7 +117,10 @@ def _ensure_batch_dir(directory: Path) -> None:
     try:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise InvalidInputError(f"Cannot write to --output-dir: {exc.strerror or 'filesystem error'}") from exc
+        raise InvalidInputError(
+            f"Cannot write to --output-dir: {exc.strerror or 'filesystem error'}"
+            f"{long_path_note(exc.filename or directory, winerror=getattr(exc, 'winerror', None))}"
+        ) from exc
 
 
 def _write_batch_artifact(path: Path, content: str) -> None:
@@ -146,7 +152,8 @@ def _write_batch_artifact(path: Path, content: str) -> None:
         path.write_text(content, encoding="utf-8")
     except OSError as exc:
         raise InvalidInputError(
-            f"Cannot write {path.name} to --output-dir: {exc.strerror or 'filesystem error'}. "
+            f"Cannot write {path.name} to --output-dir: {exc.strerror or 'filesystem error'}"
+            f"{long_path_note(exc.filename or path, winerror=getattr(exc, 'winerror', None))}. "
             "The two consolidated files there now describe different runs; delete both "
             "before reading either."
         ) from exc
@@ -426,6 +433,7 @@ def _execute_one_run(
     except OSError as exc:
         raise InvalidInputError(
             f"Cannot write the report for '{target.name}': {exc.strerror or 'filesystem error'}"
+            f"{long_path_note(exc.filename or md_path, winerror=getattr(exc, 'winerror', None))}"
         ) from exc
     target_path_display = _sanitize_target_path_for_payload(str(repo.resolve()), include_absolute=include_absolute_path)
     json_report_display = _sanitize_target_path_for_payload(
@@ -574,6 +582,17 @@ def run_batch_evaluation(  # noqa: C901
     catalog = load_catalog(root / "controls" / "catalog.yaml")
     targets = discover_batch_targets(target_root, include=include, exclude=exclude)
     if not targets:
+        # Name the filter when there was one. The directory is only the answer when nothing
+        # was asked to be filtered out of it: with --include or --exclude in play, sending the
+        # operator to inspect a directory that has the children they expect wastes the one
+        # piece of information this message exists to carry. The --skip-non-repos check a few
+        # lines below already names its own flag, so this is the shape the file already uses.
+        applied = [f"{flag} '{value}'" for flag, value in (("--include", include), ("--exclude", exclude)) if value]
+        if applied:
+            raise InvalidInputError(
+                f"No subdirectories under --target-root '{target_root.name}' matched {' and '.join(applied)}. "
+                "Widen or drop the pattern; fnmatch patterns are matched against the directory name only."
+            )
         raise InvalidInputError(f"No subdirectories to evaluate under {target_root}")
 
     eval_queue, skipped_dirs = _build_eval_queue(
@@ -685,8 +704,8 @@ def _batch_comparison_lines(
     worst = sorted(n for n, c in fails_by_target.items() if c == max_f)
     best = sorted(n for n, c in fails_by_target.items() if c == min_f)
     return [
-        f"- **Most failures (tie-break: lexicographic name)**: {', '.join(f'`{n}`' for n in worst)}",
-        f"- **Fewest failures**: {', '.join(f'`{n}`' for n in best)}",
+        f"- **Most failures (tie-break: lexicographic name)**: {', '.join(_md_code(n) for n in worst)}",
+        f"- **Fewest failures**: {', '.join(_md_code(n) for n in best)}",
     ]
 
 
@@ -731,7 +750,7 @@ def _batch_md_matrix_lines(rows: list[BatchRunRow]) -> list[str]:
         summary = row.summary_by_status
         other = sum(v for k, v in summary.items() if k not in {"fail", "manual-review-required", "pass"})
         out.append(
-            f"| `{row.target_name}` | `{row.profile_id}` | {summary.get('fail', 0)} | "
+            f"| {_md_code(row.target_name, in_table=True)} | `{row.profile_id}` | {summary.get('fail', 0)} | "
             f"{summary.get('manual-review-required', 0)} | {summary.get('pass', 0)} | {other} |"
         )
     out.append("")
@@ -759,7 +778,7 @@ def _batch_md_artifact_lines(
         except ValueError:
             j_show = _sanitize_target_path_for_payload(str(jp), include_absolute=include_absolute_path)
             m_show = _sanitize_target_path_for_payload(str(mp), include_absolute=include_absolute_path)
-        out.append(f"- `{row.target_name}` x `{row.profile_id}` -> `{j_show}` , `{m_show}`")
+        out.append(f"- {_md_code(row.target_name)} x `{row.profile_id}` -> {_md_code(j_show)} , {_md_code(m_show)}")
     return out
 
 
@@ -799,7 +818,7 @@ def _render_batch_markdown(
         "",
         f"- **Generated (UTC)**: `{generated_at}`",
         f"- **Kit version**: `{oss_policy_kit.__version__}`",
-        f"- **Target root**: `{target_root_display}`",
+        f"- **Target root**: {_md_code(target_root_display)}",
         f"- **Profiles**: {', '.join(f'`{p}`' for p in profile_ids)}",
         (
             f"- **Targets evaluated**: {eval_queue_len} child folder(s) x {len(profile_ids)} "
@@ -852,12 +871,12 @@ def _render_batch_markdown(
                 "",
             ]
         )
-        md_lines.extend(f"- `{f['name']}` — {f['reason']}" for f in failed_dirs)
+        md_lines.extend(f"- {_md_code(f['name'])} — {_md_line(f['reason'])}" for f in failed_dirs)
         md_lines.append("")
 
     if skipped_dirs:
         md_lines.extend(["## Skipped directories", ""])
-        md_lines.extend(f"- `{s['name']}` — {s['reason']}" for s in skipped_dirs)
+        md_lines.extend(f"- {_md_code(s['name'])} — {_md_line(s['reason'])}" for s in skipped_dirs)
         md_lines.append("")
 
     md_lines.extend(_batch_md_matrix_lines(rows))

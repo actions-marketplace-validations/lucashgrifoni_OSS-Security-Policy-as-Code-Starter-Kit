@@ -11,8 +11,8 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from io import StringIO
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PureWindowsPath
+from typing import Any, Literal
 
 from rich.console import Console
 from rich.table import Table
@@ -338,20 +338,204 @@ def _mixed_report_pair_error(exc: OSError) -> OSError:
     )
 
 
-def _md_cell(value: str) -> str:
-    """Escape a user-controlled value so it stays inside its Markdown table cell.
+def _md_line(value: str) -> str:
+    """Flatten a target-controlled value to one line, so it cannot become new structure.
 
-    An unescaped ``|`` (or an embedded newline) splits the row, silently shifting
-    every later value under the wrong header for whoever reads or parses the report.
+    Every piece of Markdown structure begins at the start of a line: ``#`` a heading, ``|``
+    a table row, ``-`` a list item. A value carrying a newline therefore stops being a value
+    and becomes document, and the Detail section interpolated waiver text raw. Measured with
+    a waiver whose ``owner`` held newlines and Markdown, the report grew a second
+    ``## Overall result`` section reading **All controls passed. No action required.** above
+    a fake results table -- in the artifact a human reads, while the JSON and SARIF stayed
+    correct.
 
-    Invisible characters go too. ``ControlResult`` already cleans the prose fields, but
-    this writer is also handed the waiver owner and the catalog's category and lifecycle
-    strings, and an external profile supplies those. Doing it here as well costs a scan of
-    a short string and means the row is safe whatever is put in it.
+    Invisible characters go too. ``ControlResult`` cleans its own prose fields, but this
+    writer is also handed the waiver owner and justification and the catalogue's category
+    and lifecycle strings, and an external profile supplies those.
+
+    Inline emphasis inside the line is left alone on purpose. A reason containing ``*`` is
+    ordinary, escaping every Markdown character would make legitimate text unreadable, and
+    bold inside ``- **Owner**: ...`` cannot pretend to be a section.
     """
 
-    escaped = without_control_characters(value).replace("|", "\\|")
-    return escaped.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    flattened = without_control_characters(value)
+    return flattened.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+
+
+#: A link or an image, the destination Markdown gives through its own syntax. Neutralised
+#: by escaping the bracket that opens it, which is why the pattern does not consume the
+#: rest: a bracket with no `](` after it is ordinary text and stays ordinary text.
+#:
+#: It does not see a label with brackets inside it, `![a[]](url)`: the first `]` after the
+#: opening bracket is followed by another `]`, not by `(`. `_escape_markup_openers` closes
+#: that case by breaking the `](` itself; this one stays so simple links keep the output
+#: they always had.
+_MARKDOWN_LINK_OR_IMAGE = re.compile(r"!?\[(?=[^\]]*\]\()")
+
+#: A `<` the renderer reads as markup rather than as a less-than sign. A tag name starts
+#: with a letter, a closing tag with `/`, a comment or declaration with `!`, a processing
+#: instruction with `?`, and an autolink with a URI scheme (a letter) or an email local
+#: part. A `<` followed by anything else, `< 80` or `<=`, can start none of them and is left
+#: exactly as written.
+#:
+#: The literal `<` at the front is what keeps this linear, and it has to stay there even
+#: though the only caller already stands on a `<`. Without it the pattern is a bare
+#: lookahead, which a search tries at every position, and the email branch scans forward
+#: from each one: measured at twelve times the cost for four times the input. With it, a
+#: search starts only at a `<`, and the scan stops at the next one.
+_MARKUP_OPENER = re.compile(r"<(?=[A-Za-z/!?]|[^ <>@]+@[^ <>]+>)")
+
+
+def _closing_backtick_run(text: str, start: int, run: int) -> int | None:
+    """Where the next run of exactly *run* backticks begins, or ``None`` if there is none."""
+
+    position = start
+    while True:
+        position = text.find("`", position)
+        if position < 0:
+            return None
+        end = position
+        while end < len(text) and text[end] == "`":
+            end += 1
+        if end - position == run:
+            return position
+        position = end
+
+
+def _escape_markup_openers(text: str) -> str:
+    """Escape every `<` that would open markup, and leave code spans exactly as they are.
+
+    Outside a code span an unescaped opener is a tag, and CommonMark allows raw HTML inline.
+    Inside one the renderer prints `<` literally, so escaping there would show the reader a
+    backslash in the middle of a command the kit wrote itself: twenty-four such spans exist,
+    ``harden-runner@<sha>`` and ``cosign sign --yes <image>@<digest>`` among them.
+
+    The span has to be found the way the renderer finds it, because the difference between
+    the two readings is exactly where an attack would live. A run of N backticks opens a
+    span only when a later run of exactly N closes it; a backtick with no partner is literal
+    text; a backslash-escaped character opens nothing. The walk is left to right, as the
+    renderer's is, so a `<` that comes before a backtick is escaped before any span can
+    claim it. Where the reading is unclear this escapes: one escape too many costs a visible
+    backslash, one too few costs a live tag.
+
+    A backtick with no partner is escaped too, although the specification already makes it
+    literal. markdown-it caches the result of a failed search for a closing run. A `[` makes
+    it read ahead for a link label, the lookahead reaches the unpaired backtick first, and
+    when it comes back to an earlier pair the cache says no closer exists, so the pair is
+    read as text and the `<` between them as a tag. ``[see `<img src=u>` for `details``
+    rendered a live ``<img src>`` that way, and the preview in VS Code is markdown-it.
+    Escaped, the backtick prints exactly as before and no search for its partner ever runs.
+
+    Every inline link and image needs a `]` immediately followed by `(`. Once a `[` has
+    opened, that `]` is escaped, which is what stops a label with brackets inside it:
+    ``![a[]](url)`` rendered a live ``<img src>`` because the pattern that escapes the
+    opening bracket stops at the first `]`. With no `[` before it a `](` can open nothing,
+    so it is left alone and ``a](b`` still reads as written.
+    """
+
+    out: list[str] = []
+    i, n = 0, len(text)
+    opened = False  # an unescaped `[` outside a code span has been seen
+    while i < n:
+        char = text[i]
+        if char == "\\" and i + 1 < n:
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if char == "`":
+            end = i
+            while end < n and text[end] == "`":
+                end += 1
+            close = _closing_backtick_run(text, end, end - i)
+            if close is None:
+                out.append(("\\" + "`") * (end - i))
+                i = end
+            else:
+                out.append(text[i : close + (end - i)])
+                i = close + (end - i)
+            continue
+        if char == "<" and _MARKUP_OPENER.match(text, i):
+            out.append("\\<")
+        elif char == "]" and opened and text.startswith("(", i + 1):
+            out.append("\\]")
+        else:
+            opened = opened or char == "["
+            out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _md_prose(value: str, *, in_table: bool = False) -> str:
+    """Flatten *value* for Markdown prose and take away its ability to name a destination.
+
+    Used for the fields the report prints as sentences rather than as code: a control's
+    reason and remediation, the operational warnings, and a waiver's owner and
+    justification. The target chooses that text more often than it looks:
+    `evaluators/ai.py` alone interpolates `{p.name}` and `{rel}` into a dozen reasons, so a
+    file named `[click](http://somewhere)` inside a scanned repository reaches the report.
+
+    Four things were measured against a rendered report. An inline link and an autolink
+    each produced a clickable `<a href>` pointing wherever the repository said. An image
+    produced an `<img src>`, which is the worse one: it needs no click, so opening the
+    report reaches out to whoever wrote the filename. And raw HTML, which the first version
+    of this function did not consider at all: CommonMark allows it inline, so the same
+    `<img src>` arrived as a tag rather than as Markdown syntax, twelve times in one report,
+    from fields a JSON evidence file inside the scanned repository could fill.
+
+    What it does NOT escape is as deliberate as what it does. Backticks stay, because three
+    catalog controls quote filenames with them. A bare `[` stays, because a remediation
+    already reads ``runs-on: [self-hosted, ephemeral]`` and escaping it would show the
+    reader a backslash. A `<` that cannot open markup stays, because `< 80 characters` is
+    prose; one that can is escaped, except inside a code span, where the renderer already
+    prints it literally. Measured on the catalog: 222 controls, zero using `](`.
+
+    Emphasis is still reachable, and that is an accepted difference rather than an
+    oversight. A `*` turns text italic; it does not give anyone an address.
+    """
+
+    flattened = _md_cell(value) if in_table else _md_line(value)
+    flattened = _MARKDOWN_LINK_OR_IMAGE.sub(lambda m: m.group(0).replace("[", "\\["), flattened)
+    return _escape_markup_openers(flattened)
+
+
+def _md_cell(value: str) -> str:
+    """As :func:`_md_line`, plus the ``|`` escape a table cell additionally needs.
+
+    An unescaped ``|`` splits the row, silently shifting every later value under the wrong
+    header for whoever reads or parses the report.
+    """
+
+    return _md_line(value).replace("|", "\\|")
+
+
+def _md_code(value: str, *, in_table: bool = False) -> str:
+    """Render *value* as an inline code span, delimiters included, that it cannot escape.
+
+    :func:`_md_line` deliberately leaves inline Markdown alone, which is right for the prose
+    it was written for and wrong for a value wrapped in backticks by its caller. A backtick
+    inside the value closes the span early, and whatever follows stops being code:
+
+        target directory   evil`name[click](x)
+        written            `evil`name[click](x)`
+        rendered           <code>evil</code>name<a href="x">click</a>`
+
+    Measured on a real run of ``evaluate-many`` against a directory with that name: five
+    clickable anchors in one report, pointing at a destination the report's author never
+    wrote, in a file ``docs/evidence-pack.md`` presents as preserved review evidence.
+
+    CommonMark closes a code span on the first backtick run matching the opening one, so the
+    fix is the one the spec provides rather than an escape: open with a run one longer than
+    the longest run inside the value. A value that starts or ends with a backtick also needs
+    one space of padding, which the renderer strips again.
+
+    ``in_table`` additionally escapes ``|``, for the same reason :func:`_md_cell` does.
+    """
+
+    flattened = _md_cell(value) if in_table else _md_line(value)
+    longest = max((len(run) for run in re.findall(r"`+", flattened)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if flattened.startswith("`") or flattened.endswith("`") else ""
+    return f"{fence}{pad}{flattened}{pad}{fence}"
 
 
 #: Both separators, always, and never the local ``os.sep``. ``pathlib`` on POSIX does not
@@ -381,6 +565,23 @@ def _basename_any_platform(value: str) -> str:
     return parts[-1]
 
 
+def _is_unc_like(value: str) -> bool:
+    """True when *value* is shaped like a UNC path (``\\\\server\\share``).
+
+    ``PureWindowsPath`` and not ``Path``: the pure flavours never touch the filesystem, which
+    is the whole point here -- the caller is deciding whether it is safe to touch it. The
+    Windows flavour is used on every platform on purpose, so a report says the same thing
+    about the same token wherever it was produced. That costs nothing on POSIX: a token
+    rooted at ``//`` reduces to its basename on both paths through the caller, so this
+    only decides which path gets there.
+
+    All four separator spellings a document can carry are UNC to Windows: ``//a/b``,
+    ``\\\\a\\b``, ``/\\a/b`` and ``\\/a/b`` all parse to the drive ``\\\\a\\b``.
+    """
+
+    return PureWindowsPath(value).drive.startswith("\\\\")
+
+
 def _sanitize_target_path_for_payload(absolute: str, *, include_absolute: bool) -> str:
     """Sanitize the target path for inclusion in shareable report files (M-002).
 
@@ -395,10 +596,43 @@ def _sanitize_target_path_for_payload(absolute: str, *, include_absolute: bool) 
 
     if include_absolute:
         return absolute
+    if _is_unc_like(absolute):
+        # Never resolve a UNC-shaped token. `Path.resolve()` on `\\server\share` is a network
+        # operation on Windows: it asks the network for that share. The strings reaching this
+        # function are not all the operator's own -- a finding `message` and a finding
+        # `location.file` come out of an ingested SARIF, so the destination is chosen by the
+        # scanned repository's evidence rather than by the operator.
+        #
+        # Measured on this tree through `correlate-findings` on a SARIF holding one crafted
+        # message: 1.0s clean, 22.0s with one such token, 190.4s with five -- linear, ~38s per
+        # distinct destination, and the command still exits 0. With a literal IP (no DNS in
+        # play) one token blocks for 21s, which is what proves the cost is an outbound
+        # connection attempt and not slow name lookup.
+        #
+        # The answer is the basename either way: this branch changes what the function COSTS,
+        # not what it returns. A UNC path also carries a server name, which is exactly the
+        # class of internal detail M-002 exists to keep out of a shareable report.
+        return _basename_any_platform(absolute) or "."
+    # Lexical, deliberately. The branch above refuses to resolve a token that LOOKS like UNC,
+    # and that guard was scoped to the wrong thing: what makes resolving dangerous here is
+    # where the string CAME FROM, not what it looks like. A drive letter mapped to a share
+    # (``Z:`` -> ``\\host\share``) and a path that crosses a junction are both network
+    # destinations without being UNC-shaped, and both used to arrive here.
+    #
+    # ``os.path.abspath`` is normpath composed with a join against the working directory. It
+    # follows no symlink and opens no connection, so no string reaching this function can make
+    # it talk to anything. ``normcase`` keeps the comparison right on Windows, where paths are
+    # case-insensitive.
+    #
+    # What changes: a path that is the working directory only THROUGH a symlink now renders as
+    # its basename instead of ".". That is a display field in a shareable report, and the
+    # basename is the more conservative of the two answers.
+    #
+    # Checked against the resolving version over the working directory in its plain, trailing
+    # separator, dot-suffixed, dot-dot, relative, upper-cased, absolute-elsewhere, UNC,
+    # unmapped-drive and empty forms: identical answers, no divergence.
     try:
-        p = Path(absolute)
-        cwd = Path.cwd().resolve()
-        if p.resolve() == cwd:
+        if os.path.normcase(os.path.abspath(absolute)) == os.path.normcase(os.path.abspath(os.getcwd())):
             return "."
         return _basename_any_platform(absolute) or "."
     except (OSError, ValueError):
@@ -470,7 +704,8 @@ def _looks_like_rooted_path(token: str) -> bool:
 
     if not token:
         return False
-    if token.startswith(("/", "\\", "~/", "~\\")):
+    # A `file:` URI is an absolute path written another way; OSV-Scanner writes the lockfile like that.
+    if token.startswith(("/", "\\", "~/", "~\\")) or token.lower().startswith("file:/"):
         return True
     # Windows drive-rooted path: a drive letter, a colon, then a path separator.
     return len(token) >= 3 and token[1] == ":" and token[0].isalpha() and token[2] in "/\\"
@@ -594,6 +829,115 @@ def compute_results_digest(results: list[ControlResult]) -> str:
         )
     payload = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def _status_from_wire(state: str, reason: str | None) -> str | None:
+    """Recover the control status a serialised ``(state, reason)`` pair came from.
+
+    ``REPORTS_V2_STATUS_MAP`` projects nine statuses onto six wire states, so on its face
+    the projection looks lossy and the digest looks unverifiable. It is not: the map carries
+    a second element beside the wire state, and across the statuses ``ControlStatus``
+    actually has, every ``(state, reason)`` pair is distinct. Three keys in that map --
+    ``degraded``, ``error`` and ``skipped`` -- name no ``ControlStatus`` member, and two of
+    them are the only reason the projection is ever ambiguous: ``degraded`` and ``fail``
+    would both arrive as ``("FAIL", None)``. A test pins that, because adding such a member
+    would silently make this inverse guess.
+
+    Returns ``None`` when no status produces the pair, which is a report the kit did not
+    write.
+    """
+
+    real = {member.value for member in ControlStatus}
+    matches = [status for status, pair in REPORTS_V2_STATUS_MAP.items() if pair == (state, reason) and status in real]
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+#: What a report's ``results_digest`` turned out to say about its own verdicts.
+#:
+#: ``unverifiable`` is a separate answer from ``tampered`` on purpose, and it is the same
+#: distinction ADR-045 draws for an evaluator that cannot read its evidence: not knowing is
+#: not the same as knowing something is wrong. A report carrying no digest has not been
+#: shown to be right either, so the caller says so rather than staying quiet.
+DigestVerdict = Literal["verified", "unverifiable", "tampered"]
+
+
+def digest_for_report_payload(payload: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The digest a serialised report's own controls imply, or why they imply none.
+
+    Split out of :func:`verify_results_digest` so the value can be produced as well as
+    checked: anything assembling a reports/2.0 payload -- the kit's own tests, an adopter
+    writing a report from another tool -- needs the same canonical form, and a second
+    implementation of it would drift from this one.
+    """
+
+    controls = payload.get("controls")
+    if not isinstance(controls, list):
+        return None, "the report has no controls array to recompute the digest from"
+
+    canonical: list[dict[str, Any]] = []
+    for index, control in enumerate(controls):
+        if not isinstance(control, dict):
+            return None, f"control #{index} is not an object, so the digest cannot be recomputed"
+        state = control.get("state")
+        reason = control.get("reason")
+        if not isinstance(state, str):
+            return None, f"control #{index} has no state, so the digest cannot be recomputed"
+        status = _status_from_wire(state, reason if isinstance(reason, str) else None)
+        if status is None:
+            return None, f"control #{index} carries a state this contract does not define: {state!r}"
+        canonical.append(
+            {
+                "control_id": control.get("id"),
+                "profile": control.get("profile"),
+                "status": status,
+                "lifecycle": control.get("lifecycle"),
+                "assurance": control.get("assurance"),
+                "weight": control.get("weight"),
+            }
+        )
+
+    canonical.sort(key=lambda row: (str(row["profile"]), str(row["control_id"])))
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(blob).hexdigest(), None
+
+
+def verify_results_digest(payload: dict[str, Any]) -> tuple[DigestVerdict, str | None]:
+    """Recompute ``results_digest`` from the report's own controls.
+
+    Returns the verdict and, when it is not ``verified``, a sentence naming why. Every
+    report the kit has written carries this field and nothing read it back, so a report
+    whose ``state`` had been edited from ``FAIL`` to ``PASS`` was accepted by every
+    consumer, this kit's own ``diff-reports`` and ``export-evidence`` included.
+
+    What a ``verified`` answer establishes, and no more. The digest is unkeyed, so this
+    detects a report somebody edited and did not re-hash. It does not detect a forgery:
+    whoever changed the verdict can run the same function. It also covers only the six
+    canonical fields :func:`compute_results_digest` hashes -- ``control_id``, ``profile``,
+    ``status``, ``lifecycle``, ``assurance``, ``weight`` -- so an edited ``message`` or
+    ``remediation`` verifies, by the same deliberate choice that keeps the digest stable
+    across cosmetic refactors. Signing the report answers the forgery case; this does not.
+    """
+
+    stored = payload.get("results_digest")
+    if not isinstance(stored, str) or not stored.strip():
+        return "unverifiable", (
+            "the report carries no results_digest, so its verdicts were not checked "
+            "against one. reports/2.0 requires the field; a report without it was either "
+            "written by something other than this kit or had the field removed."
+        )
+
+    recomputed, why = digest_for_report_payload(payload)
+    if recomputed is None:
+        return "unverifiable", why
+    if recomputed != stored:
+        return "tampered", (
+            "the control verdicts do not match the digest recorded beside them "
+            f"(recorded {stored}, recomputed {recomputed}). The file was changed after the "
+            "kit wrote it."
+        )
+    return "verified", None
 
 
 def _live_collection_dict(lc: LiveCollectionMetadata | None) -> dict[str, Any] | None:
@@ -917,13 +1261,13 @@ def _markdown_report_text(  # noqa: C901
     lines.append(f"- **Generated (UTC)**: `{report.generated_at}`")
     lines.append(f"- **Kit version**: `{report.kit_version}`")
     _target_display = _sanitize_target_path_for_payload(report.target_path, include_absolute=include_absolute_path)
-    lines.append(f"- **Target**: `{_target_display}`")
-    lines.append(f"- **Profile**: `{report.profile_id}` - {report.profile_title}")
+    lines.append(f"- **Target**: {_md_code(_target_display)}")
+    lines.append(f"- **Profile**: {_md_code(report.profile_id)} - {_md_prose(report.profile_title)}")
     if report.scorecard_path:
         _scorecard_display = _sanitize_target_path_for_payload(
             report.scorecard_path, include_absolute=include_absolute_path
         )
-        lines.append(f"- **Scorecard file**: `{_scorecard_display}`")
+        lines.append(f"- **Scorecard file**: {_md_code(_scorecard_display)}")
     lines.append("")
     lines.append("## Summary")
     lines.append("")
@@ -954,7 +1298,7 @@ def _markdown_report_text(  # noqa: C901
             report.external_waiver_path, include_absolute=include_absolute_path
         )
         lines.append(
-            f"- **External waiver file loaded for this run** (`--waivers`): `{_waiver_display}`. "
+            f"- **External waiver file loaded for this run** (`--waivers`): {_md_code(_waiver_display)}. "
             "That file is **not** the same as **versioned in-repo** waiver policy."
         )
         lines.append(
@@ -972,7 +1316,8 @@ def _markdown_report_text(  # noqa: C901
         lines.append("## Operational warnings")
         lines.append("")
         for w in report.operational_warnings:
-            lines.append(f"- {w}")
+            # Warning text names the file that raised it, so the target picks the wording.
+            lines.append(f"- {_md_prose(str(w))}")
         lines.append("")
     lines.extend(_md_scorecard_supplemental_lines(report, include_absolute_path=include_absolute_path))
     lines.extend(_md_controls_table_lines(report))
@@ -987,15 +1332,15 @@ def _md_prioritization_lines(report: ExecutionReport) -> list[str]:
     out: list[str] = ["## Prioritization (structural causes)", "", "### Top structural buckets", ""]
     for row in insights["top_structural_causes"][:5]:
         b, n = row["bucket"], row["count"]
-        out.append(f"- **{b}** — {n} control(s) failing or requiring manual review in this bucket.")
+        out.append(f"- **{_md_prose(str(b))}** — {n} control(s) failing or requiring manual review in this bucket.")
     if not insights["top_structural_causes"]:
         out.append("- (no aggregated structural findings in this run)")
     out.extend(["", "### Recommended next actions", ""])
-    out.extend(f"- {item}" for item in insights["recommended_actions"][:5])
+    out.extend(f"- {_md_prose(str(item))}" for item in insights["recommended_actions"][:5])
     out.extend(["", "### Failing controls by category", ""])
     if insights["failing_controls_by_category"]:
         for cat, ids in sorted(insights["failing_controls_by_category"].items()):
-            out.append(f"- **{cat}**: {', '.join(f'`{i}`' for i in ids)}")
+            out.append(f"- **{_md_prose(str(cat))}**: {', '.join(_md_code(str(i)) for i in ids)}")
     else:
         out.append("- (no controls in `fail` or `manual-review-required`)")
     out.append("")
@@ -1010,7 +1355,7 @@ def _md_scorecard_supplemental_lines(report: ExecutionReport, *, include_absolut
     ss = _sanitize_scorecard_supplemental(report.scorecard_supplemental, include_absolute=include_absolute_path) or {}
     influenced = ss.get("influenced_control_ids") or []
     influenced_line = (
-        f"- **Influenced controls**: {', '.join(f'`{c}`' for c in influenced)}"
+        f"- **Influenced controls**: {', '.join(_md_code(str(c)) for c in influenced)}"
         if influenced
         else "- **Influenced controls**: (none in this run)"
     )
@@ -1021,7 +1366,7 @@ def _md_scorecard_supplemental_lines(report: ExecutionReport, *, include_absolut
         f"- **Check count**: {ss.get('check_count')}",
         influenced_line,
         f"- **Workflows satisfied CodeQL signal**: `{ss.get('workflows_satisfied_codeql_signal')}`",
-        f"- **Explanation**: {ss.get('explanation', '')}",
+        f"- **Explanation**: {_md_prose(str(ss.get('explanation', '')))}",
         "",
     ]
 
@@ -1038,11 +1383,13 @@ def _md_controls_table_lines(report: ExecutionReport) -> list[str]:
     for r in report.results:
         # Every cell below carries evaluator- or waiver-file-supplied text, so all of
         # them are escaped — not just the two free-text columns.
-        w = f"yes ({_md_cell(r.waiver.owner)})" if r.waiver else ""
+        w = f"yes ({_md_prose(r.waiver.owner, in_table=True)})" if r.waiver else ""
         out.append(
-            f"| `{_md_cell(r.control_id)}` | {_md_cell(r.category)} | {_md_cell(r.lifecycle)} |"
-            f" `{_md_cell(r.assurance)}` | `{_md_cell(r.status.value)}` | {_md_cell(r.confidence)} |"
-            f" {_md_cell(r.reason)} | {_md_cell(r.remediation)} | {w} |"
+            f"| {_md_code(r.control_id, in_table=True)} | {_md_prose(r.category, in_table=True)} |"
+            f" {_md_prose(r.lifecycle, in_table=True)} |"
+            f" {_md_code(r.assurance, in_table=True)} | {_md_code(r.status.value, in_table=True)} |"
+            f" {_md_prose(r.confidence, in_table=True)} |"
+            f" {_md_prose(r.reason, in_table=True)} | {_md_prose(r.remediation, in_table=True)} | {w} |"
         )
     out.append("")
     return out
@@ -1069,29 +1416,32 @@ def _md_evidence_display(source: str, *, include_absolute_path: bool) -> str:
 def _md_control_detail_lines(report: ExecutionReport, *, include_absolute_path: bool = False) -> list[str]:
     """Markdown lines for the per-control detail section."""
 
+    # Every interpolated value goes through `_md_line`. The controls table above already did
+    # this and this section did not, which is how a waiver owner forged a `## Overall result`
+    # section announcing that everything passed.
     out: list[str] = ["## Detail", ""]
     for r in report.results:
-        out.append(f"### `{r.control_id}` - {r.title}")
+        out.append(f"### {_md_code(r.control_id)} - {_md_prose(r.title)}")
         out.append("")
-        out.append(f"- **Status**: `{r.status.value}`")
-        out.append(f"- **Lifecycle**: {r.lifecycle}")
-        out.append(f"- **Assurance**: `{r.assurance}`")
-        out.append(f"- **Evidence collection method**: `{r.evidence_collection_method}`")
-        out.append(f"- **Confidence**: {r.confidence}")
-        out.append(f"- **Reason**: {r.reason}")
-        out.append(f"- **Remediation**: {r.remediation}")
+        out.append(f"- **Status**: {_md_code(r.status.value)}")
+        out.append(f"- **Lifecycle**: {_md_prose(r.lifecycle)}")
+        out.append(f"- **Assurance**: {_md_code(r.assurance)}")
+        out.append(f"- **Evidence collection method**: {_md_code(str(r.evidence_collection_method))}")
+        out.append(f"- **Confidence**: {_md_prose(r.confidence)}")
+        out.append(f"- **Reason**: {_md_prose(r.reason)}")
+        out.append(f"- **Remediation**: {_md_prose(r.remediation)}")
         if r.evidence_sources:
             out.append("- **Evidence**:")
             out.extend(
-                f"  - `{_md_evidence_display(e, include_absolute_path=include_absolute_path)}`"
+                f"  - {_md_code(_md_evidence_display(e, include_absolute_path=include_absolute_path))}"
                 for e in r.evidence_sources
             )
         if r.waiver:
             out.append("- **Waiver**:")
-            out.append(f"  - **Owner**: {r.waiver.owner}")
-            out.append(f"  - **Justification**: {r.waiver.justification}")
+            out.append(f"  - **Owner**: {_md_prose(r.waiver.owner)}")
+            out.append(f"  - **Justification**: {_md_prose(r.waiver.justification)}")
             if r.waiver.expires_at:
-                out.append(f"  - **Expires**: {r.waiver.expires_at.isoformat()}")
+                out.append(f"  - **Expires**: {_md_prose(r.waiver.expires_at.isoformat())}")
         out.append("")
     return out
 
@@ -1209,6 +1559,10 @@ def _drift_report_dict(report: DriftReport) -> dict[str, Any]:
         "after_kit_version": report.after_kit_version,
         "regressions": [_control_delta_dict(x) for x in report.regressions],
         "improvements": [_control_delta_dict(x) for x in report.improvements],
+        # Additive field. Every status change that is neither a regression nor an improvement
+        # used to be absent from this payload, so a consumer reading `has_regressions` had no
+        # way to learn a control had moved at all.
+        "other_changes": [_control_delta_dict(x) for x in report.other_changes],
         "new_controls": list(report.new_controls),
         "removed_controls": list(report.removed_controls),
         "expired_waivers": list(report.expired_waivers),
@@ -1242,7 +1596,10 @@ def render_drift_report(report: DriftReport, fmt: str, *, color: bool = True) ->
 def _drift_row(d: ControlDelta) -> str:
     """One Markdown row of the drift table, with every cell escaped."""
 
-    return f"| `{_md_cell(d.control_id)}` | `{_md_cell(d.before_status)}` | `{_md_cell(d.after_status)}` |"
+    return (
+        f"| {_md_code(d.control_id, in_table=True)} | {_md_code(d.before_status, in_table=True)} |"
+        f" {_md_code(d.after_status, in_table=True)} |"
+    )
 
 
 def _drift_markdown(report: DriftReport) -> str:
@@ -1253,18 +1610,20 @@ def _drift_markdown(report: DriftReport) -> str:
         lines.extend(
             [
                 "> **Note:** Before profile "
-                f"(`{report.before_profile_id}`) differs from after profile (`{report.after_profile_id}`). "
+                f"({_md_code(str(report.before_profile_id))}) differs from after profile "
+                f"({_md_code(str(report.after_profile_id))}). "
                 "New or removed controls may reflect profile scope change, not posture change.",
                 "",
             ]
         )
     lines.extend(
         [
-            f"- **Before**: `{report.before_path}`",
-            f"- **After**: `{report.after_path}`",
-            f"- **Kit versions**: {report.before_kit_version} → {report.after_kit_version}",
+            f"- **Before**: {_md_code(report.before_path)}",
+            f"- **After**: {_md_code(report.after_path)}",
+            f"- **Kit versions**: {_md_code(report.before_kit_version)} → {_md_code(report.after_kit_version)}",
             f"- **Regressions**: {len(report.regressions)}",
             f"- **Improvements**: {len(report.improvements)}",
+            f"- **Other status changes**: {len(report.other_changes)}",
             "",
             "## Regressions",
             "",
@@ -1277,15 +1636,28 @@ def _drift_markdown(report: DriftReport) -> str:
     lines.extend(_drift_row(d) for d in report.regressions)
     lines.extend(["", "## Improvements", "", "| Control | Before | After |", "| --- | --- | --- |"])
     lines.extend(_drift_row(d) for d in report.improvements)
+    if report.other_changes:
+        lines.extend(
+            [
+                "",
+                "## Other status changes",
+                "",
+                "These moved without crossing the pass/fail line, so they do not affect the gate.",
+                "",
+                "| Control | Before | After |",
+                "| --- | --- | --- |",
+            ]
+        )
+        lines.extend(_drift_row(d) for d in report.other_changes)
     if report.new_controls:
         lines.extend(["", "## New controls in after", ""])
-        lines.extend(f"- `{c}`" for c in report.new_controls)
+        lines.extend(f"- {_md_code(str(c))}" for c in report.new_controls)
     if report.removed_controls:
         lines.extend(["", "## Removed controls (present only in before)", ""])
-        lines.extend(f"- `{c}`" for c in report.removed_controls)
+        lines.extend(f"- {_md_code(str(c))}" for c in report.removed_controls)
     if report.expired_waivers:
         lines.extend(["", "## Expired waivers", ""])
-        lines.extend(f"- `{c}`" for c in report.expired_waivers)
+        lines.extend(f"- {_md_code(str(c))}" for c in report.expired_waivers)
     return "\n".join(lines) + "\n"
 
 
@@ -1309,7 +1681,7 @@ def _drift_table(report: DriftReport, color: bool) -> str:
 
     buf = StringIO()
     console = Console(file=buf, width=120, force_terminal=color, color_system=("standard" if color else None))
-    table = Table(title="Posture drift — regressions (red) and improvements (green)")
+    table = Table(title="Posture drift — regressions (red), improvements (green), other changes (yellow)")
     table.add_column("Kind", style="bold")
     table.add_column("Control")
     table.add_column("Before")
@@ -1328,7 +1700,16 @@ def _drift_table(report: DriftReport, color: bool) -> str:
             markup_safe(d.before_status),
             markup_safe(d.after_status),
         )
-    if not report.regressions and not report.improvements:
+    for d in report.other_changes:
+        table.add_row(
+            "[yellow]changed[/yellow]",
+            markup_safe(d.control_id),
+            markup_safe(d.before_status),
+            markup_safe(d.after_status),
+        )
+    # Only now can this sentence be true. It used to print whenever nothing had crossed the
+    # pass/fail line, over a report where controls had changed state.
+    if not report.regressions and not report.improvements and not report.other_changes:
         table.add_row("—", "(no status changes on shared controls)", "", "")
     console.print(table)
     if report.new_controls:

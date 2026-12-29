@@ -22,9 +22,12 @@ positively identifies a *different* known scanner (a Trivy report saved as
 :class:`SourceRecord` is demoted to ``error`` with no version, so nothing in the
 artifact asserts that the slot's scanner ran.
 
-Severity (x-severity-map/v1): the generic SARIF table maps result levels
+Severity (x-severity-map/v2): the generic SARIF table maps result levels
 ``error/warning/note/none`` → ``high/medium/info/unknown`` with the SARIF-spec
 fallback chain (result.level → rule defaultConfiguration.level → warning).
+When the source also gives a CVSS score, the worse of the level and the score
+wins: OSV-Scanner writes every vulnerability as ``warning`` and puts the score
+in the rule's ``security-severity``.
 zizmor's richer ``properties.security_severity_level`` vocabulary maps
 Critical..Informational → critical..info. ``PER_TOOL_SEVERITY_OVERRIDES`` is a
 documented, deliberately EMPTY slot: the kit's own gate posture never rewrites
@@ -36,6 +39,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -43,8 +47,11 @@ from oss_policy_kit.application.evaluators._shared import (
     _MAX_SARIF_JSON_DEPTH,
     _max_json_nesting_depth,
     _sarif_rule_levels,
+    _sarif_rule_scores,
+    _sarif_runs_hold_results,
 )
-from oss_policy_kit.application.input_limits import MAX_SARIF_BYTES, oversize_reason
+from oss_policy_kit.application.finding_normalization import NORMALIZED_SEVERITIES
+from oss_policy_kit.application.input_limits import MAX_SARIF_BYTES, bad_input_detail, oversize_reason
 from oss_policy_kit.domain.findings import (
     FindingLocation,
     FindingSource,
@@ -66,7 +73,7 @@ SARIF_SOURCES: tuple[tuple[str, str], ...] = (
 
 _SARIF_DIR = Path(".oss-policy-kit") / "evidence" / "sast"
 
-# Generic SARIF result-level table (x-severity-map/v1).
+# Generic SARIF result-level table (x-severity-map/v2).
 _SARIF_LEVEL_PAIRS: tuple[tuple[str, str], ...] = (
     ("error", "high"),
     ("warning", "medium"),
@@ -74,6 +81,9 @@ _SARIF_LEVEL_PAIRS: tuple[tuple[str, str], ...] = (
     ("none", "unknown"),
 )
 _SARIF_LEVEL: dict[str, str] = dict(_SARIF_LEVEL_PAIRS)
+
+# CVSS v3 severity bands: (lowest score, severity).
+_CVSS_BANDS: tuple[tuple[float, str], ...] = ((9.0, "critical"), (7.0, "high"), (4.0, "medium"), (0.1, "low"))
 
 # zizmor's own vocabulary via result.properties.security_severity_level.
 _ZIZMOR_SEVERITY_PAIRS: tuple[tuple[str, str], ...] = (
@@ -86,7 +96,7 @@ _ZIZMOR_SEVERITY_PAIRS: tuple[tuple[str, str], ...] = (
 )
 _ZIZMOR_SEVERITY: dict[str, str] = dict(_ZIZMOR_SEVERITY_PAIRS)
 
-#: Documented per-tool override slot — EMPTY by design in x-severity-map/v1.
+#: Documented per-tool override slot — EMPTY by design in x-severity-map/v2.
 #: The kit never rewrites a source tool's severity to match its own gate
 #: posture (D4); a row here requires a map-version bump and a contract note.
 PER_TOOL_SEVERITY_OVERRIDES: dict[str, dict[str, str]] = {}
@@ -153,15 +163,16 @@ def _load_runs(path: Path) -> tuple[list[Any] | None, str | None]:
     try:
         raw = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
-        return None, f"Could not read SARIF file: {exc}"
+        return None, f"Could not read SARIF file: {bad_input_detail(exc)}."
     except UnicodeDecodeError as exc:
         return None, f"Could not decode SARIF file as UTF-8: {exc}"
     if _max_json_nesting_depth(raw) > _MAX_SARIF_JSON_DEPTH:
         return None, "Could not parse SARIF JSON: document is too deeply nested."
     try:
         doc = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        return None, f"Could not parse SARIF JSON: {exc}"
+    except ValueError as exc:
+        # Wider than JSONDecodeError: a number past CPython's 4300-digit limit is a bare ValueError.
+        return None, f"Could not parse SARIF JSON: {bad_input_detail(exc)}."
     except RecursionError as exc:  # pragma: no cover - the depth guard above refuses first
         # Unreachable while `too_deep_reason` runs before `json.loads`, and kept because
         # it is the only thing standing between a deeply nested document and an exit-3
@@ -182,6 +193,12 @@ def normalize_sarif_level(level: str) -> str:
     """Map a SARIF result level to the normalized vocabulary (else ``unknown``)."""
 
     return _SARIF_LEVEL.get(level.strip().lower(), "unknown")
+
+
+def _cvss_severity(score: float | None) -> str:
+    """Map a CVSS score to the normalized vocabulary (else ``unknown``)."""
+
+    return next((name for floor, name in _CVSS_BANDS if score is not None and score >= floor), "unknown")
 
 
 def _safe_float(raw: Any, *, lo: float | None = None, hi: float | None = None) -> float | None:
@@ -275,7 +292,7 @@ def _extra_location_uris(result: dict[str, Any]) -> list[str]:
     return uris
 
 
-def sarif_partial_location_warnings(repo_root: Path) -> list[str]:
+def sarif_partial_location_warnings(repo_root: Path, display: Callable[[str], str] = str) -> list[str]:
     """Name the affected files that the findings artifact cannot represent, per SARIF drop.
 
     ``_location`` keeps ``locations[0]`` and a finding holds exactly one file, so a result
@@ -292,6 +309,8 @@ def sarif_partial_location_warnings(repo_root: Path) -> list[str]:
     multi-location result should instead become one finding per location is a semantic
     question about the published contract, recorded as a product decision rather than
     settled here.
+
+    ``display`` turns each location into the form the artifact may show.
     """
 
     warnings: list[str] = []
@@ -299,7 +318,7 @@ def sarif_partial_location_warnings(repo_root: Path) -> list[str]:
         dropped = _dropped_locations_in_drop(repo_root / _SARIF_DIR / filename, filename)
         if not dropped:
             continue
-        shown = dropped[:_MAX_EXTRA_LOCATIONS_NAMED]
+        shown = [display(uri) for uri in dropped[:_MAX_EXTRA_LOCATIONS_NAMED]]
         listed = ", ".join(shown)
         if len(dropped) > len(shown):
             listed += f", and {len(dropped) - len(shown)} more"
@@ -422,13 +441,19 @@ def _vulnerability_ids(rule: str, props: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _normalize_result(
-    tool: str, rel_path: str, result: dict[str, Any], rule_levels: dict[str, str]
+    tool: str, rel_path: str, result: dict[str, Any], rule_levels: dict[str, str], rule_scores: dict[str, Any]
 ) -> NormalizedFinding:
     rule = str(result.get("ruleId") or "")
     message_obj = result.get("message")
     message = str(message_obj.get("text") or "") if isinstance(message_obj, dict) else ""
     raw_props = result.get("properties")
     props: dict[str, Any] = raw_props if isinstance(raw_props, dict) else {}
+
+    # CVSS base scores fall in [0.0, 10.0]. Bounds + the finite guard keep a garbage source
+    # value from warping ranking or writing invalid JSON (Infinity/NaN) into the artifact.
+    raw_scores = (rule_scores.get(rule), props.get("cvss_score"), props.get("security-severity"))
+    scores = [score for raw in raw_scores if (score := _safe_float(raw, lo=0.0, hi=10.0)) is not None]
+    cvss = max(scores, default=None)
 
     level = _resolved_level(result, rule_levels)
     zizmor_severity = props.get("security_severity_level")
@@ -437,7 +462,7 @@ def _normalize_result(
         normalized = _ZIZMOR_SEVERITY.get(severity_original.upper(), normalize_sarif_level(level))
     else:
         severity_original = level
-        normalized = normalize_sarif_level(level)
+        normalized = min(normalize_sarif_level(level), _cvss_severity(cvss), key=NORMALIZED_SEVERITIES.index)
 
     kev_flag = props.get("kev")
     kev_str = kev_flag.strip().lower() if isinstance(kev_flag, str) else ""
@@ -470,12 +495,10 @@ def _normalize_result(
         location=_location(result),
         component=_component(result, props),
         vulnerability_ids=_vulnerability_ids(rule, props),
-        # EPSS is a probability in [0.0, 1.0]; CVSS base scores fall in [0.0, 10.0].
-        # Bounds + the finite guard keep a garbage source value from warping ranking
-        # or writing invalid JSON (Infinity/NaN) into the artifact.
+        # EPSS is a probability in [0.0, 1.0], bounded for the same reason as the CVSS score.
         epss=_safe_float(props.get("epss_score", props.get("epss")), lo=0.0, hi=1.0),
         kev=kev,
-        cvss=_safe_float(props.get("cvss_score", props.get("security-severity")), lo=0.0, hi=10.0),
+        cvss=cvss,
     )
 
 
@@ -537,6 +560,7 @@ def _normalize_results(
     attributed_to: str,
     rel: str,
     rule_levels: dict[str, str],
+    rule_scores: dict[str, Any],
 ) -> list[NormalizedFinding]:
     """Normalize one run's ``results`` array, dropping entries that are not findings.
 
@@ -545,7 +569,7 @@ def _normalize_results(
     """
 
     return [
-        _normalize_result(attributed_to, rel, result, rule_levels)
+        _normalize_result(attributed_to, rel, result, rule_levels, rule_scores)
         for result in results
         if isinstance(result, dict) and not _is_non_finding(result)
     ]
@@ -554,11 +578,11 @@ def _normalize_results(
 def _project_runs(runs: list[Any], tool: str, rel: str) -> _Projection:
     """Project every run's results into findings.
 
-    ``container_invalid`` is True when any run carries a ``results`` key that is
-    present but not a list (the results CONTAINER itself is malformed) — the
-    caller demotes the record to ``error`` so a corrupt drop is distinguishable
-    from a genuinely-empty one. A run with no ``results`` key, or with
-    ``results: []``, stays honestly ``ok``. ``foreign_driver`` carries the name of
+    ``container_invalid`` is True when the drop does not say what every run found:
+    no runs, a run without ``results``, or ``results`` that is not a list of objects.
+    The caller demotes the record to ``error``, so such a drop is distinguishable from
+    a clean scan (``results: []`` or ``null``). The rule is the control evaluators' own
+    ``_sarif_runs_hold_results``. ``foreign_driver`` carries the name of
     the scanner that actually produced the drop when it is not the one the
     filename implies; its findings are attributed to it, never to the slot.
 
@@ -573,7 +597,6 @@ def _project_runs(runs: list[Any], tool: str, rel: str) -> _Projection:
 
     findings: list[NormalizedFinding] = []
     tool_version: str | None = None
-    container_invalid = False
     foreign_driver: str | None = None
     for run in runs:
         if not isinstance(run, dict):
@@ -586,15 +609,13 @@ def _project_runs(runs: list[Any], tool: str, rel: str) -> _Projection:
             foreign_driver = run_driver
         results = run.get("results")
         if not isinstance(results, list):
-            if "results" in run:
-                container_invalid = True
             continue
         # The shared helper walks tool.driver.rules unguarded; only hand it a run
         # whose driver really is an object, so a malformed one degrades instead
         # of raising through correlate-findings as an exit 3.
         rule_levels = _sarif_rule_levels(run) if driver else {}
-        findings.extend(_normalize_results(results, run_driver or tool, rel, rule_levels))
-    return _Projection(findings, tool_version, container_invalid, foreign_driver)
+        findings.extend(_normalize_results(results, run_driver or tool, rel, rule_levels, _sarif_rule_scores(run)))
+    return _Projection(findings, tool_version, not _sarif_runs_hold_results(runs), foreign_driver)
 
 
 def normalize_sarif_sources(repo_root: Path) -> tuple[list[NormalizedFinding], list[SourceRecord]]:

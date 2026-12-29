@@ -16,10 +16,8 @@ on:
   workflow_dispatch:
   merge_group:
 
-# Note: this workflow intentionally has NO `paths-ignore`. The required Quality
-# check includes the gitpage guardrail test (tests/infrastructure/test_gitpage_static_assets.py),
-# so gitpage-only PRs must run it too. A previous `paths-ignore: gitpage/**` let a
-# broken gitpage change (PR #29 Tailwind v4) reach master because Quality was skipped.
+# Note: this workflow intentionally has NO `paths-ignore`. A previous `paths-ignore`
+# let a broken change (PR #29) reach master because the required Quality check was skipped.
 
 permissions:
   contents: read
@@ -33,17 +31,18 @@ env:
 
 jobs:
   quality:
-    # Three legs. The first is the gate the ruleset requires by name and is unchanged.
-    # The other two exist because six failures in one cycle were visible only on a
+    # Four legs. The first is the gate the ruleset requires by name and is unchanged.
+    # The Windows and 3.13 legs exist because six failures in one cycle were visible only on a
     # platform the suite had never run on: `pathlib` treats a backslash as an ordinary
     # character on POSIX, and a directory where a file belongs is "Permission denied"
     # on Windows and "Is a directory" on Linux. Twelve commits inherited that red
     # because the maintainer's gate runs on Windows and CI ran only on Linux. The 3.13
     # leg covers the other half of `requires-python = ">=3.12"`, which admitted a
-    # version nothing had executed.
+    # version nothing had executed. The 3.15 leg runs the interpreter the container image
+    # ships.
     #
     # Coverage, the property floor and the self-check gate stay on the first leg only:
-    # the other two answer "does it run there", not "is every line covered there".
+    # the other three answer "does it run there", not "is every line covered there".
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -59,6 +58,11 @@ jobs:
             os: ubuntu-latest
             python: "3.13"
             gate: false
+          # The container image runs 3.15, so the suite has to run there too.
+          - name: Quality (ubuntu, Python 3.15)
+            os: ubuntu-latest
+            python: "3.15"
+            gate: false
           - name: Quality (windows, Python 3.12)
             os: windows-latest
             python: "3.12"
@@ -72,7 +76,7 @@ jobs:
         # Linux only: the agent has no Windows build. The Windows leg runs without
         # an egress policy, which is the trade for having a Windows leg at all.
         if: runner.os == 'Linux'
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -160,36 +164,36 @@ jobs:
 
       - name: CLI help smoke
         run: |
-          python -m oss_policy_kit --help
-          python -m oss_policy_kit evaluate --help
+          python -P -m oss_policy_kit --help
+          python -P -m oss_policy_kit evaluate --help
 
       - name: Evaluate hardened example
         run: |
-          python -m oss_policy_kit evaluate --target ./examples/hardened-repo --profile github-level-1 --output-dir ./out/ci-hardened-example
+          python -P -m oss_policy_kit evaluate --target ./examples/hardened-repo --profile github-level-1 --output-dir ./out/ci-hardened-example
 
       - name: Self-check (github-level-1)
         run: |
-          python -m oss_policy_kit evaluate --target . --profile github-level-1 --output-dir ./out/selfcheck-ci --fail-on fail
+          python -P -m oss_policy_kit evaluate --target . --profile github-level-1 --output-dir ./out/selfcheck-ci --fail-on fail
 
       - name: Smoke evaluate-many
         run: |
-          python -m oss_policy_kit evaluate-many --target-root ./examples --profiles github-level-1 --output-dir ./out/ci-evaluate-many --skip-non-repos --quiet
+          python -P -m oss_policy_kit evaluate-many --target-root ./examples --profiles github-level-1 --output-dir ./out/ci-evaluate-many --skip-non-repos --quiet
 
       - name: Smoke scaffold-evidence
         run: |
-          python -m oss_policy_kit scaffold-evidence --target ./out/ci-scaffold-test --platform github
+          python -P -m oss_policy_kit scaffold-evidence --target ./out/ci-scaffold-test --platform github
 
       - name: Smoke collect-evidence dry-run
         run: |
-          python -m oss_policy_kit collect-evidence --target . --platform github --repo "owner/repo" --output-dir ./out/ci-collect --dry-run
+          python -P -m oss_policy_kit collect-evidence --target . --platform github --repo "owner/repo" --output-dir ./out/ci-collect --dry-run
 
       - name: Smoke diff-reports
         run: |
-          python -m oss_policy_kit diff-reports --before ./out/ci-hardened-example/evaluation-report.json --after ./out/selfcheck-ci/evaluation-report.json --no-fail-on-regression --format markdown
+          python -P -m oss_policy_kit diff-reports --before ./out/ci-hardened-example/evaluation-report.json --after ./out/selfcheck-ci/evaluation-report.json --no-fail-on-regression --format markdown
 
       - name: Upload evaluation outputs
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oss-policy-kit-ci-out-${{ github.run_id }}
           path: ./out/**
@@ -203,7 +207,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -238,20 +242,38 @@ jobs:
         run: |
           rm -rf dist build src/*.egg-info
 
+      # Bytecode for the exclusion rule to leave out. A fresh checkout has none, so the
+      # check after the build would otherwise pass on an empty question.
+      - name: Compile the source tree the build reads
+        run: python -m compileall -q src/oss_policy_kit
+
       - name: Build sdist and wheel
         run: python -m build
 
       - name: Twine check
         run: python scripts/twine_check_dist.py
 
+      # Runs here because the artifact already exists. Building an sdist inside a unit test
+      # would need setuptools, which a 3.12 virtual environment no longer installs, so that
+      # test would reach the network or fail depending on the environment.
+      - name: Refuse an sdist that ships a test slice which cannot run
+        run: python scripts/check_sdist_test_slice.py
+
+      - name: Refuse a distribution that ships bytecode
+        run: python scripts/check_dist_ships_no_bytecode.py
+
       # Same rule the publishing workflow follows: inventory the built distribution, not whatever
       # this runner happens to have installed. Without a path argument the generator described the
       # CI environment -- dev tooling included -- which is not what the wheel carries.
       - name: Generate CycloneDX SBOM
         run: |
-          python -m venv .sbom-env
-          .sbom-env/bin/python -m pip install dist/*.whl
-          python -m cyclonedx_py environment .sbom-env --output-format JSON --output-file dist/sbom.cyclonedx.json
+          # Generated the same way the publish workflow generates the released one, and for
+          # the same reasons (see the comment block there). A rehearsal that runs a different
+          # command rehearses nothing: this step existed to prove SBOM generation works before
+          # a release, and it was proving it for a shape the release does not use.
+          python -m venv --without-pip .sbom-env
+          python -m pip --python .sbom-env/bin/python install dist/*.whl
+          python -m cyclonedx_py environment .sbom-env             --pyproject pyproject.toml             --mc-type application             --output-format JSON --output-file dist/sbom.cyclonedx.json
 
       - name: Smoke install wheel
         run: |
@@ -270,8 +292,93 @@ jobs:
           # earns its own keep for a different reason -- every dependency is already
           # installed from `.[dev]` above, so this step reaches for nothing on the network.
           python -m pip install --no-deps dist/*.whl
-          python -m oss_policy_kit --help
-          python -m oss_policy_kit evaluate --help
+          python -P -m oss_policy_kit --help
+          python -P -m oss_policy_kit evaluate --help
+
+      # `pyproject.toml` classifies 3.13, and until this step nothing ran the built
+      # artifact there: the quality matrix runs 3.13 against the SOURCE tree, and this job
+      # is pinned to PYTHON_VERSION. The gap that leaves is narrow and worth naming rather
+      # than overstating. The wheel is `py3-none-any`, so the same file installs on both,
+      # and anything missing from it fails on 3.12 already. What only this step covers is
+      # importing the installed layout under 3.13.
+      #
+      # A matrix over the whole job would rebuild, re-run twine and regenerate the SBOM to
+      # get here. This reuses the wheel that was just built, in a virtual environment of
+      # its own so it cannot borrow anything the job installed for 3.12.
+      - name: Setup Python 3.13
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Smoke install wheel on 3.13
+        run: |
+          # `python` is 3.13 here: the step above just put it in front on PATH, and the
+          # assert below refuses to continue if that is ever untrue.
+          python -m venv .wheel-313
+          # Hash-pinned for the same reason as the build tools above; the wheel itself is
+          # a `.whl` argument, which is what makes the install below a pinned one.
+          .wheel-313/bin/python -m pip install --require-hashes -r .github/requirements/pip.txt
+          .wheel-313/bin/python -m pip install dist/*.whl
+          .wheel-313/bin/python -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version"
+          .wheel-313/bin/python -P -m oss_policy_kit --help
+          .wheel-313/bin/python -P -m oss_policy_kit evaluate --help
+          .wheel-313/bin/oss-policy-kit --version
+          rm -rf .wheel-313
+
+  dependency-floors:
+    name: Dependency floors (suite at the lowest declared versions)
+    runs-on: ubuntu-latest
+    needs: quality
+    timeout-minutes: 30
+    # `pyproject.toml` promises that `python-hcl2>=7.0` works. Until 2026-09-19 nothing had
+    # ever run the suite against those lower bounds, and one of the nine was wrong: at
+    # `python-hcl2==6.1.x` four Terraform controls answered manual-review-required where the
+    # fixture gives pass, and a fifth stopped triggering. Wrong verdicts, not an error, which
+    # is why an import check had not caught it in three years of the floor being there.
+    #
+    # `tests/infrastructure/test_a_declared_floor_is_a_version_that_works.py` compares the
+    # declared floor against a minimum a human recorded. This job is the other half: it
+    # executes at the floor, so a recorded minimum that is simply wrong is caught by the
+    # code rather than by the next person to check by hand.
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install project (dev)
+        run: |
+          python -m pip install --require-hashes -r .github/requirements/pip.txt
+          python -m pip install -e ".[dev]"
+
+      - name: Force every runtime dependency down to its declared floor
+        # The pins are read out of pyproject.toml rather than written here, so this job
+        # cannot drift from the declaration it is meant to be testing.
+        run: python scripts/install_dependency_floors.py
+
+      - name: Show what is installed
+        run: python -m pip list
+
+      - name: Pytest at the floors
+        # No coverage: this job is about which versions the code runs on, and the floor is
+        # measured by whether the suite passes, not by how much of it executed.
+        run: python -m pytest tests --ignore=tests/property -q -p no:cacheprovider
 
   container-build:
     name: Container (build only, no push)
@@ -285,7 +392,7 @@ jobs:
     # not push, and needs no registry credentials.
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           # `audit` for the same reason as the base-image scan and publish-container.yml:
           # pulling from Docker Hub crosses dynamic CloudFront hosts that allowed-endpoints
@@ -298,17 +405,15 @@ jobs:
           persist-credentials: false
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build the image
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: false
           load: true
           tags: oss-policy-kit:ci
-          build-args: |
-            KIT_VERSION=0.0.0+ci
 
       - name: The image runs, and runs as a non-root user
         run: |

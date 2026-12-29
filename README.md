@@ -14,7 +14,7 @@ Pass/fail security policy gates for OSS repositories, with explicit assurance gr
 
 | Current release | Bundled profiles | Controls | CLI commands | Python |
 |---|---:|---:|---:|---|
-| v10.0.19 <!-- x-release-please-version --> | 56 | 222 | 23 | 3.12+ |
+| v10.0.49 <!-- x-release-please-version --> | 56 | 222 | 23 | 3.12+ |
 
 Use it when you need a local-first gate that combines repository governance, CI/CD hardening, release posture, scanner evidence, waivers, and framework-oriented reporting. It is not a vulnerability scanner, certification engine, or legal compliance guarantee.
 
@@ -36,8 +36,8 @@ A control that fires wrongly is worse than one that does not exist. False-positi
 
 ```bash
 python -m pip install oss-policy-kit
-python -m oss_policy_kit init --target . --with-evidence --with-workflow
-python -m oss_policy_kit evaluate --target . --profile github-level-1 --fail-on fail
+python -P -m oss_policy_kit init --target . --platform github --with-evidence --with-workflow
+python -P -m oss_policy_kit evaluate --target . --profile github-level-1 --fail-on fail
 ```
 
 The evaluation writes:
@@ -83,7 +83,7 @@ First-time tutorial: [docs/tutorial-first-pr-gate.md](docs/tutorial-first-pr-gat
 List bundled profiles:
 
 ```bash
-python -m oss_policy_kit profiles
+python -P -m oss_policy_kit profiles
 ```
 
 Common starting points:
@@ -104,7 +104,7 @@ Full profile guide: [docs/profiles/overview.md](docs/profiles/overview.md).
 ## GitHub Action
 
 ```yaml
-- uses: lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit@v10.0.19 # x-release-please-version
+- uses: lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit@v10.0.49 # x-release-please-version
   with:
     profile: github-level-1
     fail-on: fail
@@ -144,6 +144,7 @@ Verification commands and limits are in [docs/supply-chain-verification.md](docs
 |---|---|
 | Project wiki | [Wiki](https://github.com/lucashgrifoni/OSS-Security-Policy-as-Code-Starter-Kit/wiki) |
 | Documentation index | [docs/README.md](docs/README.md) |
+| Repository wiki | [OpenWiki quickstart](openwiki/quickstart.md) and [setup guide](docs/openwiki.md) |
 | Architecture | [docs/architecture.md](docs/architecture.md) |
 | CLI reference | [docs/cli-reference.md](docs/cli-reference.md) |
 | Results guide | [docs/results-guide.md](docs/results-guide.md) |
@@ -169,7 +170,6 @@ Verification commands and limits are in [docs/supply-chain-verification.md](docs
 | `waivers/` | Waiver registry: the live file plus a documented example |
 | `pipelines/` | Azure Pipelines starter definition |
 | `scripts/` | Maintenance and generator scripts, including the public-hygiene check |
-| `gitpage/` | Source and prebuilt bundle for the GitHub Pages site |
 | `.github/` | Workflows, Dependabot config, and issue/PR templates |
 
 Only the `oss_policy_kit` package ships in the wheel. Everything else — templates, examples,

@@ -24,7 +24,8 @@ adopter use case appears (per the backlog acceptance criteria).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,53 @@ MAX_EVIDENCE_BYTES = 5 * 1024 * 1024  # 5 MiB
 MAX_SARIF_BYTES = 20 * 1024 * 1024  # 20 MiB
 #: ``oss-policy-kit.yaml`` — a handful of scalar fields; nothing legitimate is large.
 MAX_CONFIG_BYTES = 1 * 1024 * 1024  # 1 MiB
+#: A CI configuration file read out of the repository being audited: a workflow, a
+#: ``.gitlab-ci.yml``, an Azure pipeline, a buildspec, a CodePipeline export.
+#:
+#: Same ceiling as :data:`MAX_CONFIG_BYTES` and a different reason for it. That one bounds
+#: a file the operator wrote; this one bounds a file the audited repository wrote, which is
+#: the input this product exists to read and the one an attacker controls when the kit runs
+#: in CI against a fork. Nothing bounded it: the expansion guard in ``load_yaml_file`` runs
+#: after the parse it is meant to survive, and the raw text scan ahead of it read the file
+#: whole, so a workflow committed to a fork decided how long the audit of that fork ran.
+#:
+#: This comment used to say the cost was linear, and the ceiling below was sized from that.
+#: It was wrong: three measurements on ONE shape of input -- workflow steps with text on
+#: every line -- generalised to a cost model that does not hold. On blank-line-heavy input
+#: the cost was QUADRATIC. Five line-anchored patterns began with ``^\s*``, and ``\s``
+#: matches a newline, so under ``re.MULTILINE`` each of N line starts re-scanned the
+#: whitespace of every line before it. Measured at 256 KiB of blank lines: 599 seconds,
+#: where the linear model predicted 0.75. A file well under this ceiling cost minutes.
+#:
+#: Those five patterns now use ``[^\S\n]`` and measure x2.00 per doubling of lines.
+#:
+#: This comment then said a 900 KiB workflow evaluates in 1.6-3.2 s WHATEVER ITS SHAPE, and
+#: that was the same mistake again, one paragraph after diagnosing it: a measurement of the
+#: five patterns that had been fixed, generalised to a claim about the whole scan. Two more
+#: quadratic sites were live while that sentence was on disk. End-user validation measured
+#: 245 s of CPU on a 512 KiB file, against a sentence promising seconds -- wrong by roughly
+#: seventy-fold, in the direction that reassures.
+#:
+#: The two survivors were the ``release:`` key test in ``evaluators/_shared.py`` (7.16 s for
+#: a single search over 64000 blank lines, x3.98 per doubling) and the eight ``uses:``
+#: detectors in ``infrastructure/workflow_parser.py`` (0.59 s per search at 64000 chars,
+#: x7.03 at worst). Both are bounded now, and both carry their measurement beside them.
+#:
+#: What can honestly be said, and no more: the patterns that have been MEASURED are linear,
+#: and each records its numbers at its own site. The package has not been proved linear as a
+#: whole, and two sweeps that concluded it was had blind spots -- one filtered on the
+#: MULTILINE flag, one looked only at module-level literals. The guard in
+#: ``tests/infrastructure/test_a_line_anchored_pattern_does_not_cross_lines.py`` now covers
+#: both shapes, and is the thing to extend rather than this sentence.
+#:
+#: This ceiling is a backstop against a genuinely enormous file, not the thing holding a
+#: quadratic scan in check -- which is the job it could not do, because quadratic cost
+#: arrives long before the cap. It also does not bound every reader: several read a repo
+#: file without consulting it at all, which is tracked separately and is not fixed here.
+#:
+#: The largest CI file in this repository is 34 KiB. The ceiling is thirty times that, so
+#: it refuses a weapon and not a repository.
+MAX_CI_CONFIG_BYTES = 1 * 1024 * 1024  # 1 MiB
 
 #: Bracket-nesting depth allowed in any user-controlled document. Real evidence, config
 #: and scanner output sit under ten levels; 200 is generous enough that no honest file
@@ -49,9 +97,23 @@ MAX_CONFIG_BYTES = 1 * 1024 * 1024  # 1 MiB
 #: parses the same document happily on Linux' 8 MB one. A guard that only fires on one
 #: platform is not a guard -- an adopter on Linux got no refusal at all. PyYAML's composer
 #: is pure Python and does hit the limit identically everywhere, which is why only the
-#: JSON path diverged. This check makes the answer the same on every platform, and the
-#: ``RecursionError`` handling stays as the backstop for block-style YAML, whose depth is
-#: expressed by indentation rather than brackets.
+#: JSON path diverged.
+#:
+#: Block-style YAML used to be left to that ``RecursionError``, on the grounds that its depth
+#: is expressed by indentation rather than brackets and so cannot be counted here. That was
+#: wrong twice over. A bracket scan reports depth 1 for a 500-level block document, so the
+#: budget below never applied to it; and ``RecursionError`` is not a backstop, because
+#: whether it fires depends on ``sys.getrecursionlimit()`` -- global state any library may
+#: raise. Measured on a 500-level block document:
+#:
+#:     limit 1000, the default      RecursionError, refused
+#:     limit 1500 and above         accepted, no refusal at all
+#:
+#: ``hypothesis`` raises the limit on import, which made the regression test for this pass
+#: alone and fail in a full suite run. The flaky test was the symptom; the defect was that an
+#: adopter raising the limit lost the guard. :func:`max_block_nesting_depth` measures the
+#: document rather than the interpreter, and :func:`too_deep_reason` takes the larger of the
+#: two measurements.
 MAX_JSON_DEPTH = 200
 
 #: Nodes a user-controlled document may expand to once YAML aliases are resolved.
@@ -156,10 +218,61 @@ def max_json_nesting_depth(raw: str) -> int:
     return max_depth
 
 
-def too_deep_reason(raw: str, *, label: str, max_depth: int = MAX_JSON_DEPTH) -> str | None:
-    """Return a refusal message when *raw* nests past *max_depth*, else ``None``."""
+#: A line opening a block scalar: everything indented under it is text, not structure.
+#: Bounded rather than open-ended because this runs over target-controlled documents.
+_BLOCK_SCALAR_HEADER = re.compile(r"[|>][0-9]{0,3}[+-]?$")
 
-    if max_json_nesting_depth(raw) <= max_depth:
+
+def max_block_nesting_depth(raw: str) -> int:
+    """Max indentation-nesting depth of *raw*, for structure written without brackets.
+
+    YAML expresses nesting by indentation, so :func:`max_json_nesting_depth` reports 1 for a
+    document 500 levels deep and the budget never reached it. This walks a stack of
+    indentation columns instead: a line indented further than the line above opens a level,
+    and a line indented the same or less closes every level at or beyond its own column.
+
+    Two kinds of line are not structure and are skipped, because counting them would refuse
+    honest documents:
+
+    * blank lines and full-line comments;
+    * everything indented under a block scalar header such as ``script: |``, which is text
+      that may legitimately carry any indentation at all.
+
+    The deepest YAML or JSON file in this repository measures 9 against a budget of 200, so
+    the headroom is three orders of magnitude wider than anything real. Tabs are not
+    considered: YAML forbids them as indentation, and a document using them fails to parse
+    for that reason before depth matters.
+    """
+
+    columns: list[int] = []
+    deepest = 0
+    scalar_column: int | None = None
+    for line in raw.splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+        if scalar_column is not None:
+            if not stripped or indent > scalar_column:
+                continue
+            scalar_column = None
+        if not stripped or stripped.startswith("#"):
+            continue
+        while columns and columns[-1] >= indent:
+            columns.pop()
+        columns.append(indent)
+        deepest = max(deepest, len(columns))
+        if _BLOCK_SCALAR_HEADER.search(stripped):
+            scalar_column = indent
+    return deepest
+
+
+def too_deep_reason(raw: str, *, label: str, max_depth: int = MAX_JSON_DEPTH) -> str | None:
+    """Return a refusal message when *raw* nests past *max_depth*, else ``None``.
+
+    The larger of the two measurements decides, because a document may be nested either way
+    and the budget is about how deep it is, not about which syntax expressed it.
+    """
+
+    if max(max_json_nesting_depth(raw), max_block_nesting_depth(raw)) <= max_depth:
         return None
     # Deliberately the same "nested too deeply" wording ``bad_input_detail`` produces for
     # RecursionError: which layer catches the document is an implementation detail, and an
@@ -190,6 +303,54 @@ def oversize_reason(path: Path, max_bytes: int, *, label: str) -> str | None:
     )
 
 
+#: Measured on Windows 11, not read out of documentation. A directory whose full path
+#: reaches 248 characters is refused, and Windows answers with one of two codes. From 248
+#: it is ERROR_FILENAME_EXCED_RANGE, whose message already says the name is too long. From
+#: 260, when a long final component is what pushes it over, it is ERROR_PATH_NOT_FOUND,
+#: whose message says the path was not found and so names the wrong cause. Only the second
+#: one leaves the reader without the fact they need. Enabling long-path support raises the
+#: ceiling and is off by default on Windows.
+WINDOWS_LONG_PATH_FLOOR = 248
+
+#: The codes Windows uses to refuse a long path while naming something else as the cause.
+#: 3 is ERROR_PATH_NOT_FOUND, "the system cannot find the path specified", measured on
+#: Windows 11. 123 is ERROR_INVALID_NAME, "the filename, directory name, or volume label
+#: syntax is incorrect", measured on the CI runner refusing the same shape. Both are also
+#: what a genuinely missing parent and a genuinely malformed name look like, which is why
+#: the clause below says "may be" instead of asserting the length is the cause.
+#:
+#: 206, ERROR_FILENAME_EXCED_RANGE, is deliberately absent: its own text already says the
+#: name is too long, so a clause repeating that in other words is noise.
+_MISLEADING_REFUSAL_CODES = frozenset({3, 123})
+
+
+def long_path_note(path: str | Path, *, winerror: int | None) -> str:
+    """A clause naming the path's length, for the one write failure that misreports itself.
+
+    Returns `""` for everything else: a different error code, a path short enough that
+    length cannot be the reason, and every platform other than Windows, where `OSError`
+    carries no `winerror` and the caller passes `None`.
+
+    It appends to the operating system's own message instead of replacing it, and it
+    hedges, because each of these codes is also what a genuinely missing parent or a
+    genuinely malformed name looks like, and asserting the wrong cause is the defect
+    being fixed here. The length is the
+    one fact the message was missing, so the length is all this adds -- never the path
+    itself, which would leak the absolute path the caller is careful not to print (M-002).
+    """
+
+    if winerror not in _MISLEADING_REFUSAL_CODES:
+        return ""
+    length = len(str(path))
+    if length < WINDOWS_LONG_PATH_FLOOR:
+        return ""
+    return (
+        f" The path is {length} characters, and Windows refuses paths from "
+        f"{WINDOWS_LONG_PATH_FLOOR} characters unless long-path support is enabled, so the "
+        "length may be the reason."
+    )
+
+
 def read_text_capped(
     path: Path,
     max_bytes: int,
@@ -206,6 +367,67 @@ def read_text_capped(
     if reason is not None:
         raise InvalidInputError(reason)
     return path.read_text(encoding=encoding, errors=errors)
+
+
+#: ``:`` separators at which a YAML 1.1 base-60 number is refused. ``1:30:00`` has two.
+#: PyYAML builds a base-60 integer in time quadratic in its groups, in ``safe_load`` too
+#: (SNYK-PYTHON-PYYAML-23352466, CVE-2026-142207, no fixed release yet): about 50 seconds
+#: for a 1 MiB config and 20 minutes for a 5 MiB evidence file of ``59:59:...``. A base-60
+#: float of a few hundred groups instead overflows inside PyYAML and raises
+#: ``OverflowError``, which no entry in ``BAD_INPUT_ERRORS`` catches.
+MAX_BASE_60_SEPARATORS = 10
+
+
+class KitSafeLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` that refuses a base-60 number long enough to be an attack.
+
+    Every YAML document the kit reads goes through this loader, through :func:`safe_load`,
+    :func:`safe_load_all`, or a subclass such as the CloudFormation loader; a test keeps
+    ``yaml.safe_load`` out of ``src/``. The refusal is a ``yaml.YAMLError``, so it reaches
+    each caller's existing "could not be read" path.
+    """
+
+
+def _refuse_long_base_60(node: yaml.ScalarNode, kind: str) -> None:
+    if isinstance(node.value, str) and node.value.count(":") >= MAX_BASE_60_SEPARATORS:
+        raise yaml.constructor.ConstructorError(
+            None, None, f"a YAML base-60 {kind} has too many ':' groups", node.start_mark
+        )
+
+
+def _construct_int(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> Any:
+    _refuse_long_base_60(node, "integer")
+    return yaml.SafeLoader.construct_yaml_int(loader, node)
+
+
+def _construct_float(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> Any:
+    _refuse_long_base_60(node, "float")
+    return yaml.SafeLoader.construct_yaml_float(loader, node)
+
+
+KitSafeLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
+KitSafeLoader.add_constructor("tag:yaml.org,2002:float", _construct_float)
+
+
+def safe_load(text: str) -> Any:
+    """``yaml.safe_load`` through :class:`KitSafeLoader`, by the same steps PyYAML uses."""
+
+    loader = KitSafeLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
+def safe_load_all(text: str) -> Iterator[Any]:
+    """``yaml.safe_load_all`` through :class:`KitSafeLoader`, by the same steps PyYAML uses."""
+
+    loader = KitSafeLoader(text)
+    try:
+        while loader.check_data():  # type: ignore[no-untyped-call]  # untyped in types-PyYAML
+            yield loader.get_data()
+    finally:
+        loader.dispose()
 
 
 #: Every failure an ordinary bad input file can raise while being read and parsed.
@@ -294,12 +516,26 @@ def bad_input_reason(exc: BaseException, *, label: str, name: str) -> str:
     return f"{label} '{name}' was rejected: {bad_input_detail(exc)}."
 
 
+def path_free_error_text(exc: BaseException) -> str:
+    """Return ``str(exc)`` for a failure the output records, without the path it opened.
+
+    ``str(OSError)`` ends with the filename the caller opened, and these callers open paths
+    under the resolved repository root. So a file the kit could not read put the auditor's
+    home directory and OS username into shareable output (M-002). Measured on 10.0.26: the
+    evaluation report (GitLab CI, composite actions, CodePipeline exports), the IaC and
+    Kubernetes evidence files, and findings/1.0. Every other exception keeps its own words,
+    because a YAML error's line and column are what the adopter needs to fix the file.
+    """
+
+    return bad_input_detail(exc) if isinstance(exc, OSError) else str(exc)
+
+
 def load_capped_document(
     path: Path,
     max_bytes: int,
     *,
     label: str,
-    parser: Callable[[str], Any] = yaml.safe_load,
+    parser: Callable[[str], Any] = safe_load,
     encoding: str = "utf-8-sig",
 ) -> Any:
     """Size-cap, read, and parse *path*, mapping every bad-input failure to exit 2.

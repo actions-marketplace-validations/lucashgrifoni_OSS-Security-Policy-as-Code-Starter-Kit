@@ -26,6 +26,12 @@ from typing import Any
 import yaml
 
 from oss_policy_kit.application.clock import report_generated_at
+from oss_policy_kit.application.input_limits import (
+    MAX_CI_CONFIG_BYTES,
+    bad_input_detail,
+    oversize_reason,
+    safe_load_all,
+)
 from oss_policy_kit.application.reporting import _sanitize_target_path_for_payload
 from oss_policy_kit.infrastructure.fs_walk import walk_matching_files
 from oss_policy_kit.infrastructure.scan_deadline import TIMEOUT_DIAGNOSTIC, ScanDeadline
@@ -36,17 +42,63 @@ EVIDENCE_FILENAME = "k8s-baseline.json"
 DEFAULT_TIMEOUT_SECONDS = 120
 DEFAULT_INCLUDE_GLOBS: tuple[str, ...] = ("**/*.yaml", "**/*.yml")
 
+#: Value of ``diagnostics.parse_errors[].resembles`` on a file that would not parse and
+#: still reads as a Kubernetes object. Nothing carries this key unless the scanner put it
+#: there, so evidence written before this existed keeps its previous meaning.
+RESEMBLES_MANIFEST = "kubernetes-manifest"
+
 _SKIP_DIRS: frozenset[str] = frozenset(
     {".git", ".terraform", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".oss-policy-kit"}
 )
 
-_HELM_TEMPLATE_MARKER = re.compile(r"\{\{[^}]+\}\}")
 _LATEST_TAG_RE = re.compile(r":(latest)?$|^[A-Za-z0-9./-]+(?<!\.)$")
 _K8S_KINDS_WORKLOAD: frozenset[str] = frozenset(
     {"Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "ReplicaSet"}
 )
 _K8S_KINDS_RBAC_BIND: frozenset[str] = frozenset({"RoleBinding", "ClusterRoleBinding"})
 _K8S_KINDS_RBAC_RULE: frozenset[str] = frozenset({"Role", "ClusterRole"})
+
+
+def _has_helm_template_marker(text: str) -> bool:
+    r"""True when *text* contains an unrendered ``{{ ... }}`` Helm marker.
+
+    Exactly the predicate ``re.compile(r"\{\{[^}]+\}\}").search(text)`` answered, computed in
+    linear time. The regular expression it replaces was quadratic on repository-controlled
+    input and measurably so: a 256 KiB ``.yaml`` of ``{`` cost 20.7s here, and this function
+    answers the same question in 0.00003s. The cost is the shape of the pattern, not the
+    engine -- ``\{\{`` matches at every position of a brace run, ``[^}]+`` then walks to the
+    end of the file, and the whole attempt restarts one character along. Every scanned
+    ``**/*.yaml`` and ``**/*.yml`` reaches this line, and ``ScanDeadline`` is only checked
+    BETWEEN files, so no ``--timeout`` can interrupt one such match once it starts.
+
+    The algorithm rests on one observation: a match needs ``[^}]+`` between the braces, so the
+    ``}}`` that closes it must begin at the FIRST ``}`` after the ``{{``. Walk the ``}``-free
+    blocks; within one block every ``{{`` shares that same closer, so only the earliest one
+    needs testing, and the earliest is also the one most likely to leave room for the
+    at-least-one character. Each block is scanned a constant number of times, so the whole
+    string is O(n).
+
+    Equivalence is not argued from the prose above: it was checked against the regex over
+    every string up to length 9 on ``{}x`` and length 7 on ``{}xy`` (51,369 strings) plus
+    400,000 randomised YAML-alphabet strings, with no disagreement, and that check ships as a
+    test. On one shape -- millions of two-character ``}``-free blocks -- this is about 14x
+    slower than the regex (37 ns/byte, 0.62s for 16 MiB). That is the trade: a bounded linear
+    cost everywhere instead of a cheap average with an unbounded quadratic tail.
+    """
+
+    pos, n = 0, len(text)
+    while pos < n:
+        end = text.find("}", pos)
+        if end == -1:
+            # No `}` left, so no `}}` can close a marker in the remainder.
+            return False
+        opener = text.find("{{", pos, end)
+        # `opener <= end - 3` is the `[^}]+` "at least one character" requirement;
+        # `end + 1 < n` and the `}` test are the closing `}}`.
+        if opener != -1 and opener <= end - 3 and end + 1 < n and text[end + 1] == "}":
+            return True
+        pos = end + 1
+    return False
 
 
 @dataclass(slots=True)
@@ -81,6 +133,10 @@ class K8sScanOutcome:
     status: str
     tool_version: str | None
     files_scanned: list[str] = field(default_factory=list)
+    #: Candidate files parsed successfully, whether or not they held a manifest. `files_scanned`
+    #: answers "is there Kubernetes here"; this answers "did I manage to look", and conflating
+    #: the two is what let a repository with no Kubernetes report sixteen clean controls.
+    files_read: int = 0
     helm_templates_skipped: list[str] = field(default_factory=list)
     parse_errors: list[dict[str, str]] = field(default_factory=list)
     findings: list[K8sFinding] = field(default_factory=list)
@@ -156,23 +212,98 @@ def _manifest_from_doc(doc: Any, path: Path) -> K8sManifest | None:
 def _files_actually_scanned(
     repo_root: Path,
     files: list[Path],
+    manifests: list[K8sManifest],
+    helm_templates_skipped: list[str],
     parse_errors: list[dict[str, str]],
 ) -> list[str]:
-    """The files this scan actually read -- discovery minus the ones that failed to parse.
+    """The files this scan found a Kubernetes manifest in.
 
-    ``files_scanned`` used to be the DISCOVERED list, which made it a count of candidates
-    rather than a record of work done. Downstream that difference decides verdicts: a control
-    reads a non-empty ``files_scanned`` as "there was something here and I looked at it", so a
-    repository whose only manifest was saved as UTF-16 reported 16 clean Kubernetes controls
-    over a pod declaring `privileged: true`. Every other scanner in the kit builds this list
-    from what it parsed; this one now agrees with them.
+    ``files_scanned`` is not a count of files opened. Downstream a non-empty entry here with
+    no findings is read as "there was Kubernetes here and it was clean", so anything in this
+    list is a claim that the scanner examined a manifest.
 
-    Helm templates skipped as unrendered stay IN the list: they were read successfully and
-    deliberately not evaluated, which is a different thing from unreadable.
+    This has now been wrong twice, in two different ways, and the second was much larger than
+    the first. It started as the DISCOVERED list, so a manifest saved as UTF-16 that failed to
+    parse still counted, and sixteen controls came back clean over a pod declaring
+    ``privileged: true``. That round removed parse failures and stopped there -- which left
+    every file that parses perfectly and simply is not a manifest. Measured against the built
+    wheel on a repository whose only YAML is the workflow ``init --with-workflow`` writes:
+
+        scan-k8s   files_scanned = [".github/workflows/ci.yml"], findings = []
+        evaluate   kubernetes-baseline-1 -> 17 of 17 PASS, --fail-on fail exit 0
+
+    Seventeen controls stating a Kubernetes posture for a repository with no Kubernetes.
+    Workflows, compose files and CI configs are the common case, not the corner one.
+
+    The rule was never missing: :func:`_looks_like_kubernetes` requires ``apiVersion`` and
+    ``kind``, the same shape ``scan-cfn`` requires of a template before it claims to have read
+    one. The scanner applied it and its record of work did not.
+
+    Helm templates skipped as unrendered stay IN the list. They were read successfully and
+    deliberately not evaluated, which is a different thing from "not a manifest" and a
+    different thing again from unreadable.
     """
 
     failed = {entry["file"] for entry in parse_errors if "file" in entry}
-    return [t for t in (_normalize_target(repo_root, p) for p in files) if t not in failed]
+    carried_a_manifest = {_normalize_target(repo_root, m.file) for m in manifests}
+    skipped_on_purpose = set(helm_templates_skipped)
+    return [
+        target
+        for target in (_normalize_target(repo_root, path) for path in files)
+        if target not in failed and (target in carried_a_manifest or target in skipped_on_purpose)
+    ]
+
+
+def _candidate_files_read(
+    repo_root: Path,
+    files: list[Path],
+    parse_errors: list[dict[str, str]],
+) -> int:
+    """How many candidate files parsed, regardless of whether they held a manifest.
+
+    This is the fact `absent_technology_outcome` needs, and it is deliberately NOT
+    `len(files_scanned)`: that list is narrowed to files carrying a manifest, so on a repository
+    with no Kubernetes it is empty whether every YAML was read or none was. Reading the
+    emptiness as "nothing here was legible" withdrew sixteen controls from a repository that
+    simply has no Kubernetes in it -- the over-withdrawal the guard was written to avoid.
+
+    `scan-cfn` and `scan-pulumi` already emit this for the same reason.
+    """
+
+    failed = {entry["file"] for entry in parse_errors if "file" in entry}
+    return sum(1 for path in files if _normalize_target(repo_root, path) not in failed)
+
+
+#: `apiVersion:` and `kind:` at the start of a line. Both are required on every Kubernetes
+#: object, and neither appears in an ordinary `.yaml` -- a workflow, a compose file, a lockfile,
+#: an application config. Bounded repetition instead of `*` because these run over target text,
+#: which is attacker-controlled input here in every sense that matters.
+_MANIFEST_API_VERSION_RE = re.compile(r"^[ \t]{0,200}apiVersion[ \t]{0,200}:", re.MULTILINE)
+_MANIFEST_KIND_RE = re.compile(r"^[ \t]{0,200}kind[ \t]{0,200}:", re.MULTILINE)
+
+
+def _resembles_manifest(text: str) -> bool:
+    """Whether text the YAML parser REFUSED still looks like a Kubernetes object.
+
+    The scan reaches every `**/*.yaml` in the tree, so "a candidate did not parse" says nothing
+    on its own -- most candidates are not manifests, and a guard that treated them all as
+    unchecked Kubernetes withdrew all 16 controls on this kit's own repository, over scratch
+    files and a fixture that is malformed on purpose.
+
+    This is the missing half. A file the parser refused that still carries `apiVersion:` and
+    `kind:` at the start of a line is a manifest nobody checked, and a clean verdict over the
+    rest of the repository does not cover it. One measured case: a tab-indented `pod.yaml`
+    declaring `privileged: true`, next to one readable manifest, left fifteen controls at PASS
+    and the score at 95%.
+
+    Raw text, deliberately, because there is no parse tree to consult -- the parse is what
+    failed. That is the same primitive that once let `workflow_parser` read a commented-out
+    step as a live one, and the direction here is the opposite: this can only WITHDRAW a clean
+    verdict, never grant one. A commented-out `apiVersion:` costs an operator a second look; the
+    inverse error is a privileged pod reported as a clean cluster.
+    """
+
+    return bool(_MANIFEST_API_VERSION_RE.search(text) and _MANIFEST_KIND_RE.search(text))
 
 
 def _index_manifests(
@@ -193,23 +324,40 @@ def _index_manifests(
     for path in files:
         if deadline is not None and deadline.expired():
             break
+        # Ahead of the read: the audited repository writes this file, and a cap applied after
+        # the bytes are in memory has already paid for them.
+        oversize = oversize_reason(path, MAX_CI_CONFIG_BYTES, label="Manifest")
+        if oversize is not None:
+            entry = {"file": _normalize_target(repo_root, path), "error": oversize}
+            # Marked, so a control that would otherwise report a clean cluster withdraws
+            # instead -- a manifest nobody read is not a manifest without a finding.
+            entry["resembles"] = RESEMBLES_MANIFEST
+            parse_errors.append(entry)
+            continue
         try:
             raw = path.read_bytes()
         except OSError as exc:
-            parse_errors.append({"file": _normalize_target(repo_root, path), "error": str(exc)})
+            # `file` was made relative for M-002 and `str(exc)` put the absolute path back: an
+            # OSError's text ends with the filename, and this evidence file gets committed.
+            parse_errors.append({"file": _normalize_target(repo_root, path), "error": bad_input_detail(exc)})
             continue
         # YAML 1.2 REQUIRES a processor to accept UTF-8, UTF-16 and UTF-32 with a BOM, so a
         # UTF-16 manifest is one `kubectl apply` would install -- not a broken file. Reading
         # it as UTF-8 produced mojibake with no `kind:` in it, and a pod declaring
         # `privileged: true` scored a clean scan.
         text = decode_source(raw)
-        if _HELM_TEMPLATE_MARKER.search(text):
+        if _has_helm_template_marker(text):
             helm_skipped.append(_normalize_target(repo_root, path))
             continue
         try:
-            docs = list(yaml.safe_load_all(text))
+            docs = list(safe_load_all(text))
         except yaml.YAMLError as exc:
-            parse_errors.append({"file": _normalize_target(repo_root, path), "error": str(exc)})
+            entry = {"file": _normalize_target(repo_root, path), "error": str(exc)}
+            if _resembles_manifest(text):
+                # Additive key. Downstream, only an entry carrying it withdraws a clean
+                # verdict -- the rest stay the diagnostics they already were.
+                entry["resembles"] = RESEMBLES_MANIFEST
+            parse_errors.append(entry)
             continue
         for doc in docs:
             manifest = _manifest_from_doc(doc, path)
@@ -734,7 +882,8 @@ def run_scan(
                 return K8sScanOutcome(
                     status="error",
                     tool_version=_kit_version(),
-                    files_scanned=_files_actually_scanned(repo_root, files, parse_errors),
+                    files_scanned=_files_actually_scanned(repo_root, files, manifests, helm_skipped, parse_errors),
+                    files_read=_candidate_files_read(repo_root, files, parse_errors),
                     helm_templates_skipped=helm_skipped,
                     parse_errors=parse_errors,
                     findings=[],
@@ -759,6 +908,7 @@ def run_scan(
                 status="timeout",
                 tool_version=_kit_version(),
                 files_scanned=[],
+                files_read=0,
                 helm_templates_skipped=helm_skipped,
                 parse_errors=parse_errors,
                 findings=[],
@@ -775,7 +925,8 @@ def run_scan(
         return K8sScanOutcome(
             status="ok",
             tool_version=_kit_version(),
-            files_scanned=_files_actually_scanned(repo_root, files, parse_errors),
+            files_scanned=_files_actually_scanned(repo_root, files, manifests, helm_skipped, parse_errors),
+            files_read=_candidate_files_read(repo_root, files, parse_errors),
             helm_templates_skipped=helm_skipped,
             parse_errors=parse_errors,
             findings=findings,
@@ -826,6 +977,9 @@ def render_evidence_payload(outcome: K8sScanOutcome, *, target: Path) -> dict[st
         "findings": [asdict(f) for f in outcome.findings],
         "diagnostics": {
             "parse_errors": outcome.parse_errors,
+            # Read by `_files_read`, which uses it to tell "no Kubernetes here" from "nothing
+            # here was legible". `scan-cfn` and `scan-pulumi` write the same key.
+            "files_read": outcome.files_read,
             "raw_message": outcome.diagnostics,
         },
     }

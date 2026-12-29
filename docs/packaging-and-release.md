@@ -13,6 +13,22 @@ This document describes how to install, build, validate, and distribute the `oss
 ## What gets published
 
 - `sdist` (`.tar.gz`)
+
+> **The two artifacts are not equivalent, and the difference is in the supply chain.**
+> The wheel is `py3-none-any`: it installs from what is inside it, and `pip install
+> --no-index <wheel>` succeeds with no network at all. The sdist is built at install
+> time, and `[build-system] requires` names `setuptools>=77` with no exact version and
+> no hash, so the tool that produces the installed artifact is chosen at that moment.
+> Measured: `pip install --no-index <sdist>` exits 1 with `Could not find a version
+> that satisfies the requirement setuptools>=77`, while the same command against the
+> wheel installs.
+>
+> Nothing the project promises today is contradicted by this, and the sdist stays
+> published: it is what lets an adopter build for a platform or a Python the wheel was
+> not built for. The point is that a reader choosing between them is choosing between a
+> hash-pinned, signed, attested artifact and one whose build inputs are resolved on
+> their machine. Everywhere else these two are written as "wheel/sdist", which reads as
+> a choice of file format.
 - `wheel` (`.whl`)
 - CycloneDX SBOM JSON as a release/documentation artifact (`artifacts/sbom.cyclonedx.json`)
 
@@ -107,8 +123,8 @@ python -m venv .venv-release
 # Windows: .venv-release\Scripts\activate
 # Unix: source .venv-release/bin/activate
 python -m pip install dist/*.whl
-python -m oss_policy_kit --help
-python -m oss_policy_kit evaluate --help
+python -P -m oss_policy_kit --help
+python -P -m oss_policy_kit evaluate --help
 ```
 
 Windows PowerShell:
@@ -117,7 +133,7 @@ Windows PowerShell:
 python -m venv .venv-release
 .\.venv-release\Scripts\Activate.ps1
 python -m pip install (Get-ChildItem dist\oss_policy_kit-*.whl | Sort-Object Name | Select-Object -Last 1)
-python -m oss_policy_kit --help
+python -P -m oss_policy_kit --help
 ```
 
 ## Official consumer smoke
@@ -172,7 +188,14 @@ keeps ONE open pull request titled `chore(master): release X.Y.Z` that carries:
   under `extra-files` in `.github/release-please-config.json`
 - the `CHANGELOG.md` section, grouped by the `changelog-sections` in that file
   (`feat` under Highlights, `fix` under Fixes, `perf` and `refactor` under Improvements,
-  `docs` / `build` / `ci` under Notes)
+  `docs` / `build` / `ci` / `deps` under Notes)
+
+That list REPLACES release-please's defaults rather than extending them, so a type missing
+from it is not merely uncategorised -- the commit is dropped from the changelog entirely.
+`deps` was missing until 2026-09-15, and twelve Dependabot bumps (boto3, botocore, semgrep,
+ruff, zizmor, python-hcl2) shipped without a changelog line while the thirty-two bumps the
+bot prefixes `ci` all appeared. `tests/docs/test_every_commit_type_the_bot_writes_reaches_the_changelog.py`
+now derives the check from `.github/dependabot.yml` so a new ecosystem cannot reopen it.
 
 What that means for a commit: the subject is the changelog line, so write it for the
 reader of the changelog. An unbalanced parenthesis in a commit body makes release-please
@@ -206,6 +229,39 @@ everything else is a workflow.
    tree: `pip install oss-policy-kit==X.Y.Z` in a fresh virtualenv, pull the GHCR image
    by digest, and run the consumer smoke above against both.
 
+### Rolling back a published release
+
+A published version cannot be replaced. PyPI refuses a re-upload of a filename it already
+holds, and the GHCR digest of a pushed image never changes. Rollback here means pointing
+consumers at the previous version, not editing this one.
+
+What an adopter does, and what it was measured to give:
+
+```bash
+pip install "oss-policy-kit==<previous version>"
+docker pull ghcr.io/lucashgrifoni/oss-policy-kit@sha256:<previous digest>
+```
+
+Verified against 10.0.19 while 10.0.20 was current: the older wheel installs and reports
+its own version, evaluates the same target to the same verdicts and the same weighted
+score, and `diff-reports` reads across the boundary in both directions -- an older build
+reading a newer report and the reverse -- with no regressions and no schema mismatch. Patch
+releases share the `reports/2.0` contract, so a rollback within a major does not strand a
+report an adopter already stored. A rollback across a major does; the migration guide for
+that major is the document that says how.
+
+The maintainer's side of a bad release:
+
+1. Do not delete the tag or the release. Both are referenced by the provenance already
+   published for the artifacts, and removing them turns every verification into a failure
+   that looks like tampering.
+2. Yank the version on PyPI. A yanked version stays installable for anyone who pins it
+   exactly and disappears from resolution for everyone else. This step has not been
+   exercised on this project -- it is the documented PyPI behaviour, not a measured result.
+3. Ship the fix as the next patch. `latest` on GHCR moves to it on the next tag push; until
+   then `latest` still points at the bad digest, which is the argument for pinning by digest
+   in the line above.
+
 ### The transient major-bump pull request
 
 Minutes after step 1, a second release PR titled with the NEXT MAJOR (`release 11.0.0`
@@ -238,7 +294,7 @@ Consumer install examples:
 ```bash
 python -m pip install oss-policy-kit
 python -m pip install oss-policy-kit==<version>
-python -m oss_policy_kit --version
+python -P -m oss_policy_kit --version
 ```
 
 Keep the distinction explicit:

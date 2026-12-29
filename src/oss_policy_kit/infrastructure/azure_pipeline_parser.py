@@ -7,6 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from oss_policy_kit.application.evaluators_common import strip_yaml_comments
+from oss_policy_kit.application.input_limits import (
+    MAX_CI_CONFIG_BYTES,
+    bad_input_detail,
+    oversize_reason,
+    path_free_error_text,
+)
+from oss_policy_kit.infrastructure.source_text import decode_source_detail
 from oss_policy_kit.infrastructure.yaml_io import load_yaml_file
 
 
@@ -139,15 +146,37 @@ def analyze_azure_pipelines(repo_root: Path) -> AzurePipelineAnalysis:
     result = AzurePipelineAnalysis()
     for path in _candidate_pipeline_paths(repo_root):
         result.pipeline_paths.append(path)
+        # Ahead of both reads below: the token scan reads the file itself, so a cap inside
+        # ``load_yaml_file`` would arrive after the cost it exists to avoid.
+        oversize = oversize_reason(path, MAX_CI_CONFIG_BYTES, label="Azure pipeline")
+        if oversize is not None:
+            result.parse_errors.append((path, oversize))
+            continue
         # Comments blanked before the token scan: every signal below asks whether the
         # pipeline DOES something, and a comment does not run. Derived sweeping caught
         # AZ-IDENT-036 changing verdict on a commented-out line alone.
-        raw_lower = strip_yaml_comments(path.read_text(encoding="utf-8", errors="replace")).lower()
+        try:
+            read = decode_source_detail(path.read_bytes())
+            if read.wide_unhonoured:
+                # An encoding this reader cannot honour. Scanning the mojibake anyway finds
+                # none of the tokens below and, measured on the sibling AWS path, does not
+                # necessarily raise either -- so the file reads as a pipeline that simply
+                # does none of these things. Recorded where the evaluators already look.
+                result.parse_errors.append((path, "pipeline is in an encoding this reader cannot honour; not scanned"))
+                continue
+            raw_lower = strip_yaml_comments(read.text).lower()
+        except OSError as exc:
+            # Same shape as the AWS parser: this read sat outside the try that guards the
+            # parse, so one unreadable pipeline file ended the run with exit 2 and no report.
+            result.parse_errors.append((path, bad_input_detail(exc)))
+            continue
         _scan_azure_raw_signals(path, raw_lower, result)
         try:
             data: Any = load_yaml_file(path)
         except Exception as exc:  # noqa: BLE001 - record parse failure and continue
-            result.parse_errors.append((path, str(exc)))
+            # A second read of the file; if it fails, the reason must not carry the resolved
+            # path the first read kept out of the report (M-002).
+            result.parse_errors.append((path, path_free_error_text(exc)))
             continue
         _scan_azure_parsed(data, path, result)
 

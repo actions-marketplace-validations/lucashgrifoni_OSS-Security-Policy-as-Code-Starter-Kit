@@ -1,0 +1,214 @@
+# AppSec review record for this repository against the AppSec Rules Pack baseline
+# (https://github.com/lucashgrifoni/AppSec-Rules-Pack). `.github/workflows/appsec-review.yml`
+# checks it with `appsec-rules review --fail-on-warnings` and fails on any open critical or
+# high rule. Update this record in the same pull request as a change that affects a rule,
+# and when the pinned baseline version moves.
+#
+# Paths in evidence and notes are relative to the repository root; `src/` means
+# src/oss_policy_kit/.
+review:
+  pack: appsec-baseline
+  pack_version: 0.10.0
+  subject: OSS Security Policy as Code Starter Kit (CLI and GitHub Action)
+  reviewer: lucashgrifoni (assisted review)
+  date: 2026-10-07
+  scope: >-
+    oss-policy-kit after 10.0.29 with the fixes from pull request 360: src/oss_policy_kit (CLI,
+    evaluators, config and profile loaders, GitHub/GitLab/Azure/AWS collectors, Semgrep and
+    Helm subprocesses, report writers), action.yml, scripts/action_summary.py, Dockerfile,
+    .github/workflows and dependabot.yml. Rules added in baseline 0.7.0 were reviewed on
+    2026-10-06 (release 10.0.32), and those added or widened in 0.9.0 on 2026-10-07 (master
+    after pull requests 374 and 376).
+
+results:
+  - rule: APPSEC-AUTHZ-001
+    status: not-applicable
+    notes: >-
+      No server, API, or user-scoped objects. The kit is a local CLI and composite Action;
+      the evidence collectors read remote settings with the operator's own token, so object
+      authorization is enforced by GitHub, GitLab, Azure DevOps, and AWS.
+
+  - rule: APPSEC-INPUT-001
+    status: met
+    evidence:
+      - src/application/input_limits.py caps evidence, SARIF, config, and CI files by size and caps nesting depth and alias expansion; load_capped_document is the single capped yaml.safe_load path.
+      - src/application/config_loader.py reads oss-policy-kit.yaml field by field with allowlisted schema_version and fail_on values.
+      - src/application/loader.py validates external profiles with Draft202012Validator; src/infrastructure/collectors/github_collector.py allowlists repo slugs.
+      - tests/application/test_a_small_file_cannot_buy_unbounded_work.py and tests/infrastructure/test_a_repo_slug_cannot_steer_the_url.py.
+
+  - rule: APPSEC-INJECT-001
+    status: met
+    evidence:
+      - src/infrastructure/k8s/helm_renderer.py:155 passes repository-derived arguments after `--`, and _release_name (:47) replaces a chart directory name Helm would refuse.
+      - scripts/action_summary.py:55-68 escapes workflow-command messages and properties (%25, %0D, %0A, %3A, %2C) before :91-95 writes annotations.
+      - Semgrep runs with an argv list and shell=False (src/infrastructure/scanners/semgrep_adapter.py:290-293).
+      - Semgrep's target is the resolved absolute --target path (src/adapters/local_paths.py), so it cannot start with `-`; rulesets come only from the operator's --rulesets flag.
+      - tests/application/test_helm_renderer_full.py::test_a_chart_directory_named_like_a_flag_is_never_a_flag covers eight flag-shaped chart names.
+      - tests/infrastructure/test_action_summary.py::test_a_carriage_return_cannot_start_a_second_workflow_command.
+      - tests/cli/test_reading_the_remote_runs_nothing_the_repository_configures.py shows `git remote get-url` runs no fsmonitor or hook from the scanned repository's config.
+
+  - rule: APPSEC-SSRF-001
+    status: met
+    evidence:
+      - src/infrastructure/collectors/github_collector.py fixes the host to https://api.github.com; azure_collector.py fixes https://dev.azure.com/{org}.
+      - The GitLab base URL comes only from the operator's GITLAB_URL environment variable (src/cli/evidence.py), never from the scanned repository.
+      - Repo slugs read from the target's .git/config are allowlisted before reaching a path (tests/infrastructure/test_a_repo_slug_cannot_steer_the_url.py).
+
+  - rule: APPSEC-AUTHN-001
+    status: not-applicable
+    notes: >-
+      No login, credential verification, session, or token issuance. Outbound API tokens are
+      read from the environment (src/cli/evidence.py) and are reviewed under
+      APPSEC-SECRETS-001.
+
+  - rule: APPSEC-SECRETS-001
+    status: met
+    evidence:
+      - Tokens come only from the environment (src/cli/evidence.py); a missing token raises an error, with no default value.
+      - The dry-run preview reports only set/not set; tests/cli/test_collect_evidence_branches.py asserts the token value is never echoed.
+      - CI scans for secrets with Trivy and Gitleaks over git history (.github/workflows/security-ci-cd.yml).
+
+  - rule: APPSEC-FILE-001
+    status: met
+    evidence:
+      - src/cli/common.py:837 refuses an output_dir from the target's oss-policy-kit.yaml, relative or absolute, that resolves outside the repository (PATH-01b).
+      - src/cli/init.py:344 refuses to write such an output_dir into the config.
+      - tests/cli/test_a_repository_does_not_choose_where_the_report_lands.py covers relative and absolute escapes and the --output-dir path.
+      - src/cli/common.py:801 and :809 do the same for a profile named by the config. A suffix-less value must be a bundled id, and a YAML file must resolve inside the repository; src/cli/init.py:210 refuses to record one outside the target.
+      - tests/cli/test_a_config_profile_cannot_leave_the_target.py covers absolute, relative and id-shaped escapes and the --profile path.
+      - Reports are written atomically under fixed names (src/application/reporting.py).
+
+  - rule: APPSEC-LOG-001
+    status: met
+    evidence:
+      - src/domain/models.py strips control and format characters (ANSI escapes, bidi overrides) from report text taken from the audited repository.
+      - Absolute host paths are redacted by default (src/application/evidence_projection.py).
+      - The last-resort error handler prints no paths (src/cli/common.py); token values are never logged (src/cli/evidence.py).
+    notes: >-
+      There are no authentication events; the security-relevant record is the per-control
+      verdict in evaluation-report.json. Workflow-command output of the Action is covered
+      under APPSEC-INJECT-001.
+
+  - rule: APPSEC-DEP-001
+    status: met
+    evidence:
+      - .github/dependabot.yml watches pip at / and at /.github/requirements (the hashed locks CI and the image install).
+      - pip-audit gates CI on any known vulnerability (.github/workflows/security-ci-cd.yml); dependency-review and Trivy SCA also run.
+      - The image installs only hash-pinned locks (Dockerfile, --require-hashes on .github/requirements/runtime-all.txt).
+
+  - rule: APPSEC-CONFIG-001
+    status: met
+    evidence:
+      - Dockerfile runs as non-root appuser (uid 10001); PYTHONSAFEPATH and `python -P` keep the mounted repository off sys.path.
+      - action.yml defaults fail-on to fail, leaves SARIF off by default, always passes --fail-on and --output-dir, and runs `python -P`.
+      - Semgrep runs with --metrics=off and shell=False (src/infrastructure/scanners/semgrep_adapter.py).
+    notes: No HTTP server, so CORS does not apply.
+
+  - rule: APPSEC-SESSION-001
+    status: not-applicable
+    notes: No sessions or cookies; the kit is a one-shot CLI with no server side.
+
+  - rule: APPSEC-XSS-001
+    status: met
+    evidence:
+      - scripts/action_summary.py:42-52 escapes tags and Markdown punctuation in repository text before :84 writes it to the job summary table.
+      - The Markdown report escapes the same text (src/application/reporting.py, _escape_markup_openers).
+      - tests/infrastructure/test_action_summary.py::test_repository_text_in_the_summary_is_shown_not_rendered.
+
+  - rule: APPSEC-CSRF-001
+    status: not-applicable
+    notes: No HTTP server and no cookie-authenticated, state-changing requests.
+
+  - rule: APPSEC-ENUM-001
+    status: not-applicable
+    notes: No login, registration, password-reset, or account-lookup flows.
+
+  - rule: APPSEC-MSGAUTH-001
+    status: not-applicable
+    notes: >-
+      The kit receives no webhooks or signed messages; it only makes outbound API calls. Its
+      webhook-security profiles evaluate other repositories' handlers.
+
+  - rule: APPSEC-DATAEXPO-001
+    status: not-applicable
+    notes: >-
+      No API responses. The closest surface is the report, which redacts host paths by
+      default (src/application/evidence_projection.py) unless --include-absolute-path is
+      given.
+
+  - rule: APPSEC-MASSASSIGN-001
+    status: not-applicable
+    notes: >-
+      No request-to-object binding. Config and profile files are read field by field with
+      allowlisted keys and values (src/application/config_loader.py, src/application/loader.py).
+
+  - rule: APPSEC-REDIRECT-001
+    status: not-applicable
+    notes: No HTTP redirects or user-supplied navigation targets.
+
+  - rule: APPSEC-RATELIMIT-001
+    status: not-applicable
+    notes: >-
+      No endpoints to rate-limit. Work on untrusted input is bounded instead by size, depth,
+      and expansion caps (src/application/input_limits.py) and --timeout deadlines
+      (src/infrastructure/scan_deadline.py).
+
+  - rule: APPSEC-PWSTORE-001
+    status: not-applicable
+    notes: The kit stores no passwords or password-equivalents.
+
+  - rule: APPSEC-AUTHZ-002
+    status: not-applicable
+    notes: >-
+      No server, roles, or privileged functions. The CLI and the Action run with the
+      permissions of whoever invokes them, and the collectors call remote APIs with the
+      operator's own token, so there is no function the tool itself has to restrict.
+
+  - rule: APPSEC-LLM-001
+    status: not-applicable
+    notes: >-
+      The kit never calls a language model. LLM SDK names in src/ are patterns the AI
+      evaluators look for in the audited repository (src/application/evaluators/ai.py).
+
+  - rule: APPSEC-LLM-002
+    status: not-applicable
+    notes: The kit never calls a language model, so it has no model-invoked tools or retrieval.
+
+  - rule: APPSEC-LOG-002
+    status: not-applicable
+    notes: >-
+      The kit stores no sensitive records. It reads repository files and settings during a run
+      and writes reports to the output directory the operator chose.
+
+  - rule: APPSEC-AUTHN-002
+    status: not-applicable
+    notes: >-
+      No federated sign-in. The kit has no login and never receives an OIDC or SAML response;
+      the collectors call remote APIs with the operator's own token (src/cli/evidence.py).
+
+  - rule: APPSEC-AUTHN-003
+    status: not-applicable
+    notes: >-
+      The kit issues no tokens or API keys. The tokens it reads come from the operator's
+      environment and are reviewed under APPSEC-SECRETS-001.
+
+  - rule: APPSEC-AUTHZ-003
+    status: not-applicable
+    notes: >-
+      No approval workflow. The kit reports per-control verdicts; approving a merge or a
+      release happens on the platform the operator uses.
+
+  - rule: APPSEC-DATAREST-001
+    status: not-applicable
+    notes: >-
+      The kit stores no sensitive data and serves no responses. Reports go to the output
+      directory the operator chose, with host paths redacted by default
+      (src/application/evidence_projection.py), and token values are never written.
+
+  - rule: APPSEC-DESER-001
+    status: met
+    evidence:
+      - src/application/input_limits.py:477 parses YAML with yaml.safe_load by default in load_capped_document, the capped read for config, evidence, and CI files.
+      - src/infrastructure/iac/cfn/scanner.py:239 loads templates with _CfnSafeLoader (:128), a SafeLoader subclass whose only added constructors turn CloudFormation intrinsics into plain dicts.
+      - Every other format is data-only (json, tomllib, hcl2); src/ has no pickle, marshal, or XML parser.
+      - tests/application/test_a_yaml_tag_cannot_build_an_object.py shows both loaders refusing a python/object/apply tag without building anything.
